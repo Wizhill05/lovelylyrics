@@ -15,19 +15,19 @@ Copy-paste one line, wait for "Done!", then play a song.
 **Windows** — open PowerShell and paste:
 
 ```powershell
-irm lyly.aryansingh.space | iex
+irm https://lyly.aryansingh.space | iex
 ```
 
 **macOS** — open Terminal and paste:
 
 ```sh
-curl -fsSL lyly.aryansingh.space | bash
+curl -fsSL https://lyly.aryansingh.space | bash
 ```
 
 **Linux** — open a terminal and paste the same line as macOS:
 
 ```sh
-curl -fsSL lyly.aryansingh.space | bash
+curl -fsSL https://lyly.aryansingh.space | bash
 ```
 
 `lyly.aryansingh.space` hands PowerShell `install.ps1` and curl `install.sh`, straight from this

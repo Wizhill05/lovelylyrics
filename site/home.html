@@ -66,9 +66,9 @@
 <script>
   var host = location.host || "lyly.vercel.app";
   var cmds = {
-    win:   { where: "Open <b>PowerShell</b> and paste:", text: "irm " + host + " | iex" },
-    mac:   { where: "Open <b>Terminal</b> and paste:",   text: "curl -fsSL " + host + " | bash" },
-    linux: { where: "Open a <b>terminal</b> and paste:", text: "curl -fsSL " + host + " | bash" }
+    win:   { where: "Open <b>PowerShell</b> and paste:", text: "irm https://" + host + " | iex" },
+    mac:   { where: "Open <b>Terminal</b> and paste:",   text: "curl -fsSL https://" + host + " | bash" },
+    linux: { where: "Open a <b>terminal</b> and paste:", text: "curl -fsSL https://" + host + " | bash" }
   };
   function show(os) {
     document.querySelectorAll(".tabs button").forEach(function (b) {
