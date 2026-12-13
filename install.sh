@@ -1,95 +1,686 @@
 #!/usr/bin/env bash
-# Installs (or upgrades) the lovelylyrics helper for the current user and starts it as a
-# systemd user service. Nothing is installed system-wide and no root is needed.
+# Installs (or upgrades) lovelylyrics for the current user on Linux and macOS
+# and starts it in the background. Nothing is installed system-wide and no
+# root/admin password is needed.
 #
-#   ./install.sh            install / upgrade and start
-#   ./install.sh --no-start install files only (run ~/.local/lib/lovelylyrics/lovelylyrics-helper yourself)
-#   ./install.sh --uninstall
+#   curl -fsSL https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.sh | bash
+#   ./install.sh              install / upgrade and start it
+#   ./install.sh --no-start   install the files only (start it later with: lyl start)
+#   ./install.sh --uninstall  remove it (same as: lyl uninstall)
+#
+# Environment knobs:
+#   LYL_DOWNLOAD=<url>   download the release archive from this exact URL
+#   LYL_SOURCE=<dir>     install from a local checkout/archive folder instead
+#   LYL_VERSION=<tag>    download that GitHub release instead of the newest
+#   LYL_NO_SERVICE=1     install files and the lyl command, skip the service
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PREFIX="${LOVELYLYRICS_PREFIX:-$HOME/.local/lib/lovelylyrics}"
-PREFIX="$(realpath -m "$PREFIX")"
-UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-UNIT="$UNIT_DIR/lovelylyrics.service"
+REPO_URL="https://github.com/Wizhill05/lovelylyrics"
+UV_VERSION="0.8.22"
+SERVICE_LABEL="io.github.wizhill05.lovelylyrics"
 
-die() { echo "Error: $*" >&2; exit 1; }
-have_systemd() { command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; }
+NO_START=0
+UNINSTALL=0
 
-if [ "${1:-}" = "--uninstall" ]; then
-    if have_systemd; then
-        systemctl --user disable --now lovelylyrics.service 2>/dev/null || true
+usage() {
+    echo "Usage: install.sh [--no-start | --uninstall [uninstall options]]"
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --uninstall)
+            UNINSTALL=1
+            shift
+            break
+            ;;
+        --no-start)
+            NO_START=1
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Sorry - I don't know that option: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+die() {
+    echo "Sorry - $*" >&2
+    exit 1
+}
+
+case "${LYL_NO_SERVICE:-}" in
+    1|yes|true) NO_START=1 ;;
+esac
+
+OS_RAW="$(uname -s)"
+case "$OS_RAW" in
+    Linux) OS_NAME="linux" ;;
+    Darwin) OS_NAME="macos" ;;
+    *) die "this installer is for Linux and macOS. On Windows, use install.ps1 instead." ;;
+esac
+
+APP_DIR=""
+DATA_DIR=""
+CACHE_DIR=""
+CONFIG_DIR=""
+BIN_DIR=""
+LOG_FILE=""
+
+set_paths() {
+    if [ "$OS_NAME" = "macos" ]; then
+        APP_DIR="${LYL_APP_DIR:-$HOME/Library/Application Support/lovelylyrics/app}"
+        DATA_DIR="${LYL_DATA_DIR:-$HOME/Library/Application Support/lovelylyrics}"
+        CACHE_DIR="${LYL_CACHE_DIR:-$HOME/Library/Caches/lovelylyrics}"
+        CONFIG_DIR="${LYL_CONFIG_DIR:-$DATA_DIR}"
+        LOG_FILE="$HOME/Library/Logs/lovelylyrics/helper.log"
+        BIN_DIR="$HOME/.local/bin"
+    else
+        APP_DIR="${LYL_APP_DIR:-$HOME/.local/lib/lovelylyrics}"
+        DATA_DIR="${LYL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/lovelylyrics}"
+        CACHE_DIR="${LYL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/lovelylyrics}"
+        CONFIG_DIR="${LYL_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/lovelylyrics}"
+        LOG_FILE="$CACHE_DIR/helper.log"
+        BIN_DIR="$HOME/.local/bin"
     fi
-    rm -f "$UNIT"
-    have_systemd && systemctl --user daemon-reload || true
-    rm -rf "$PREFIX"
-    echo "Removed the helper. Your saved lyrics and timing fixes stay in ${XDG_DATA_HOME:-$HOME/.local/share}/lovelylyrics"
-    echo "and the settings in ${XDG_CONFIG_HOME:-$HOME/.config}/lovelylyrics (delete them by hand if you like)."
+}
+set_paths
+
+have_systemd() {
+    command -v systemctl >/dev/null 2>&1 || return 1
+    systemctl --user show-environment >/dev/null 2>&1
+}
+
+# --------------------------------------------------------------------------
+# Uninstall: let the lyl command do it when it is present.
+# --------------------------------------------------------------------------
+if [ "$UNINSTALL" = "1" ]; then
+    if [ -x "$BIN_DIR/lyl" ]; then
+        exec "$BIN_DIR/lyl" uninstall "$@"
+    fi
+    # Fallback when lyl is already gone: remove the service and the app,
+    # keep the data folder unless --purge was given.
+    PURGE=0
+    for arg in "$@"; do
+        [ "$arg" = "--purge" ] && PURGE=1
+    done
+    if [ "$OS_NAME" = "linux" ]; then
+        if have_systemd; then
+            systemctl --user disable --now lovelylyrics.service >/dev/null 2>&1 || true
+        fi
+        rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/lovelylyrics.service"
+        rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/lovelylyrics.desktop"
+        if have_systemd; then
+            systemctl --user daemon-reload >/dev/null 2>&1 || true
+        fi
+    else
+        launchctl bootout "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1 || true
+        rm -f "$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist"
+    fi
+    rm -f "$BIN_DIR/lyl" "$BIN_DIR/LYL"
+    rm -rf "$APP_DIR"
+    if [ "$PURGE" = "1" ]; then
+        rm -rf "$DATA_DIR" "$CONFIG_DIR" "$CACHE_DIR"
+        echo "Removed lovelylyrics and its saved data."
+    else
+        echo "Removed lovelylyrics. Your saved lyrics and timing fixes stay in $DATA_DIR"
+        echo "(run 'lyl uninstall --purge' before removing lyl to delete those too)."
+    fi
     exit 0
 fi
 
-command -v python3 >/dev/null || die "python3 not found (the helper is written in Python 3.8+)."
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 8))' || die "Python 3.8 or newer is needed."
-command -v gcc >/dev/null || die "gcc not found (it builds the small program that talks to the music players)."
-command -v pkg-config >/dev/null || die "pkg-config not found (pkgconf / pkg-config package)."
+# --------------------------------------------------------------------------
+# Small helpers
+# --------------------------------------------------------------------------
+xml_escape() {
+    printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
+}
 
-# sd-bus comes with systemd, elogind or basu
-BUS_FLAGS=""
-for candidate in "libsystemd:" "libelogind:-DUSE_ELOGIND" "basu:-DUSE_BASU"; do
-    lib="${candidate%%:*}"
-    if pkg-config --exists "$lib"; then
-        BUS_FLAGS="${candidate#*:} $(pkg-config --cflags --libs "$lib")"
-        break
+# Escape a value for a quoted systemd or desktop-entry string.
+quoted_escape() {
+    _v=${1//%/%%}
+    _v=${_v//\\/\\\\}
+    _v=${_v//\"/\\\"}
+    printf '%s' "$_v"
+}
+
+# render_template TEMPLATE OUT MODE
+# MODE is raw, systemd, xml or desktop. The Python interpreter used is
+# $APP_DIR/python (already set up by the time templates are rendered).
+render_template() {
+    _tmpl="$1"; _out="$2"; _mode="$3"
+    _app="$APP_DIR"; _py="$APP_DIR/python"; _helper="$APP_DIR/helper"
+    _data="$DATA_DIR"; _cache="$CACHE_DIR"; _log="$LOG_FILE"; _bin="$BIN_DIR"
+    case "$_mode" in
+        systemd|desktop)
+            _app=$(quoted_escape "$_app"); _py=$(quoted_escape "$_py")
+            _helper=$(quoted_escape "$_helper"); _data=$(quoted_escape "$_data")
+            _cache=$(quoted_escape "$_cache"); _log=$(quoted_escape "$_log")
+            _bin=$(quoted_escape "$_bin")
+            ;;
+        xml)
+            _app=$(xml_escape "$_app"); _py=$(xml_escape "$_py")
+            _helper=$(xml_escape "$_helper"); _data=$(xml_escape "$_data")
+            _cache=$(xml_escape "$_cache"); _log=$(xml_escape "$_log")
+            _bin=$(xml_escape "$_bin")
+            ;;
+    esac
+    "$APP_DIR/python" -c '
+import sys
+tmpl, out = sys.argv[1], sys.argv[2]
+vals = {
+    "@APP_DIR@": sys.argv[3], "@PREFIX@": sys.argv[3],
+    "@PYTHON@": sys.argv[4],
+    "@APP_HELPER@": sys.argv[5], "@HELPER_DIR@": sys.argv[5],
+    "@DATA_DIR@": sys.argv[6], "@CACHE_DIR@": sys.argv[7],
+    "@LOG_FILE@": sys.argv[8], "@BIN_DIR@": sys.argv[9],
+}
+with open(tmpl, encoding="utf-8") as f:
+    text = f.read()
+for k in sorted(vals, key=len, reverse=True):
+    text = text.replace(k, vals[k])
+with open(out, "w", encoding="utf-8") as f:
+    f.write(text)
+' "$_tmpl" "$_out" "$_app" "$_py" "$_helper" "$_data" "$_cache" "$_log" "$_bin"
+}
+
+truncate_log_if_big() {
+    [ -f "$LOG_FILE" ] || return 0
+    _size=$(wc -c < "$LOG_FILE" | tr -d '[:space:]')
+    case "$_size" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    if [ "$_size" -gt 5242880 ]; then
+        : > "$LOG_FILE"
     fi
-done
-[ -n "$BUS_FLAGS" ] || die "the sd-bus headers are missing (Debian/Ubuntu: libsystemd-dev, Fedora: systemd-devel, Arch: systemd-libs; or elogind / basu)."
+}
 
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
-# shellcheck disable=SC2086 # BUS_FLAGS is a list
-gcc -O2 -Wall -Wextra -s "$SCRIPT_DIR/bridge/lyric-bridge.c" -o "$TMP/lyricBridge" $BUS_FLAGS
-
-mkdir -p "$PREFIX"
-rm -rf "$PREFIX/lovelylyrics" "$PREFIX/web"
-cp -r "$SCRIPT_DIR/helper/lovelylyrics" "$PREFIX/lovelylyrics"
-cp "$SCRIPT_DIR/helper/lovelylyrics-helper" "$PREFIX/"
-cp -r "$SCRIPT_DIR/web" "$PREFIX/web"
-install -m 755 "$TMP/lyricBridge" "$PREFIX/lyricBridge"
-find "$PREFIX" -name __pycache__ -prune -exec rm -rf {} +
-chmod 755 "$PREFIX/lovelylyrics-helper"
-cp "$SCRIPT_DIR/LICENSE" "$SCRIPT_DIR/CREDITS.md" "$PREFIX/"
-
-PORT=47523
-CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/lovelylyrics/config.json"
-if [ -f "$CONFIG" ]; then
-    PORT="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("port", 47523)))' "$CONFIG" 2>/dev/null || echo 47523)"
-fi
-
-if [ "${1:-}" = "--no-start" ] || ! have_systemd; then
-    echo "Installed to $PREFIX."
-    have_systemd || echo "No systemd user session found: start the helper yourself with"
-    echo "    $PREFIX/lovelylyrics-helper"
-else
-    mkdir -p "$UNIT_DIR"
-    # The unit's ReadWritePaths must exist (0700) or the sandboxed service will not start;
-    # these are the folders the helper itself creates for saved lyrics, timings and cache.
-    install -d -m 0700 "$HOME/.local/share/lovelylyrics" "$HOME/.cache/lovelylyrics"
-    # The unit quotes the helper path (spaces), and systemd expands % specifiers in it:
-    # escape a literal % as %% for systemd, and \, & and the # delimiter for sed itself.
-    PREFIX_UNIT="${PREFIX//\\/\\\\}"
-    PREFIX_UNIT="${PREFIX_UNIT//&/\\&}"
-    PREFIX_UNIT="${PREFIX_UNIT//#/\\#}"
-    PREFIX_UNIT="${PREFIX_UNIT//%/%%}"
-    sed "s#@PREFIX@#$PREFIX_UNIT#g" "$SCRIPT_DIR/packaging/lovelylyrics.service" > "$UNIT"
-    systemctl --user daemon-reload
-    systemctl --user enable lovelylyrics.service >/dev/null
-    systemctl --user restart lovelylyrics.service
-    sleep 1
-    if systemctl --user is-active --quiet lovelylyrics.service; then
-        echo "The helper is running (systemd user service 'lovelylyrics', starts with your session)."
+download_file() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --retry 2 -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$2" "$1"
     else
-        echo "The service did not start; see: journalctl --user -u lovelylyrics -n 50" >&2
-        exit 1
+        return 127
     fi
+}
+
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        return 127
+    fi
+}
+
+uv_expected_sha256() {
+    case "$1" in
+        uv-x86_64-unknown-linux-gnu.tar.gz)
+            echo "741ff1f5742c5a4a25d2f829e8395355e43f7a5ae2ebc6368e9ae2df0efb69cf" ;;
+        uv-aarch64-unknown-linux-gnu.tar.gz)
+            echo "726b72a137fda33565143325f7d31c42cd30ff9ccdf067e00d124d37b4081cb2" ;;
+        uv-x86_64-apple-darwin.tar.gz)
+            echo "76638fdcfa91357858771551a1c88de1f7c3b270b33ab1866f8a0618d9e442d8" ;;
+        uv-aarch64-apple-darwin.tar.gz)
+            echo "3f61099e261e449527141dbf125629fab33ad696468c8c90cebbac40185a306c" ;;
+        *) echo "" ;;
+    esac
+}
+
+detect_arch() {
+    case "$(uname -m)" in
+        x86_64|amd64) echo "x86_64" ;;
+        aarch64|arm64) echo "aarch64" ;;
+        *) echo "" ;;
+    esac
+}
+
+ensure_uv() {
+    _arch=$(detect_arch)
+    [ -n "$_arch" ] || die "I don't have a Python setup tool for this kind of computer ($(uname -m)). Please file a bug report with your computer type."
+    if [ "$OS_NAME" = "macos" ]; then
+        _asset="uv-${_arch}-apple-darwin.tar.gz"
+    else
+        _asset="uv-${_arch}-unknown-linux-gnu.tar.gz"
+    fi
+    _base="https://github.com/astral-sh/uv/releases/download/$UV_VERSION"
+    mkdir -p "$TMP/uvdl" "$APP_DIR/bin"
+    download_file "$_base/$_asset" "$TMP/uvdl/$_asset" \
+        || die "I couldn't download the Python setup tool. Check your internet connection, then run the install command again."
+    download_file "$_base/$_asset.sha256" "$TMP/uvdl/$_asset.sha256" \
+        || die "I couldn't download the Python setup tool's safety check file. Check your internet connection, then run the install command again."
+    _published=$(awk '{print $1}' "$TMP/uvdl/$_asset.sha256" | tr -d '\r')
+    _actual=$(sha256_file "$TMP/uvdl/$_asset") \
+        || die "this computer has no tool to check downloads (sha256sum/shasum). Please install one, then try again."
+    _expected=$(uv_expected_sha256 "$_asset")
+    if [ -z "$_published" ] || [ "$_actual" != "$_published" ] \
+        || { [ -n "$_expected" ] && [ "$_actual" != "$_expected" ]; }; then
+        die "the Python setup tool download didn't pass its safety check, so I stopped. Please run the install command again."
+    fi
+    mkdir -p "$TMP/uvx"
+    tar -xzf "$TMP/uvdl/$_asset" -C "$TMP/uvx" \
+        || die "the Python setup tool download looked broken. Please run the install command again."
+    _uv_found=""
+    for _candidate in "$TMP"/uvx/uv-*/uv; do
+        if [ -x "$_candidate" ]; then
+            _uv_found="$_candidate"
+            break
+        fi
+    done
+    [ -n "$_uv_found" ] || die "the Python setup tool download looked broken (no uv program in it). Please run the install command again."
+    install -m 755 "$_uv_found" "$APP_DIR/bin/uv" \
+        || die "I couldn't put the Python setup tool where it belongs ($APP_DIR/bin). Please check that folder and try again."
+    if [ "$OS_NAME" = "macos" ]; then
+        xattr -d com.apple.quarantine "$APP_DIR/bin/uv" >/dev/null 2>&1 || true
+    fi
+    "$APP_DIR/bin/uv" --version >/dev/null 2>&1 \
+        || die "the Python setup tool didn't run on this computer. Please file a bug report."
+}
+
+setup_python() {
+    INTERPRETER=""
+    if [ "$OS_NAME" = "linux" ] && command -v python3 >/dev/null 2>&1 \
+        && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null; then
+        INTERPRETER=$(command -v python3)
+        echo "Using your Python ($(python3 --version 2>/dev/null))."
+        case "$INTERPRETER" in
+            "$APP_DIR/venv/"*) : ;;
+            *) rm -rf "$APP_DIR/venv" ;;
+        esac
+    else
+        echo "Setting up Python (one time, ~30 MB)..."
+        ensure_uv
+        rm -rf "$APP_DIR/venv"
+        "$APP_DIR/bin/uv" venv --python 3.12 "$APP_DIR/venv" \
+            || die "I couldn't set up Python. Reading the message above may help; then run the install command again."
+        INTERPRETER="$APP_DIR/venv/bin/python"
+    fi
+    [ -n "$INTERPRETER" ] && [ -x "$INTERPRETER" ] \
+        || die "the Python setup didn't produce a working Python. Please run the install command again."
+    rm -f "$APP_DIR/python"
+    ln -s "$INTERPRETER" "$APP_DIR/python" \
+        || die "I couldn't link the Python program at $APP_DIR/python. Please try again."
+}
+
+bridge_runs() {
+    [ -x "$1" ] || return 1
+    _out=$("$1" 2>&1 || true)
+    case "$_out" in
+        *Usage:*)
+            case "$_out" in
+                *GLIBC*|*"cannot open shared"*|*"not found"*) return 1 ;;
+                *) return 0 ;;
+            esac
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+bridge_packages_die() {
+    echo "Sorry - $1" >&2
+    echo "Please install the missing pieces below, then run the install command again:" >&2
+    echo "  Debian or Ubuntu:  sudo apt install gcc pkg-config libsystemd-dev" >&2
+    echo "  Fedora:            sudo dnf install gcc pkgconf systemd-devel" >&2
+    echo "  Arch or Manjaro:   sudo pacman -S --needed gcc pkgconf systemd-libs" >&2
+    echo "  openSUSE:          sudo zypper install gcc pkgconf systemd-devel" >&2
+    exit 1
+}
+
+install_linux_bridge() {
+    _arch=$(detect_arch)
+    mkdir -p "$APP_DIR/bin"
+    _prebuilt=""
+    if [ -n "$_arch" ] && [ -f "$SRC_DIR/bin/lyricBridge-linux-$_arch" ]; then
+        _prebuilt="$SRC_DIR/bin/lyricBridge-linux-$_arch"
+    fi
+    if [ -n "$_prebuilt" ] && bridge_runs "$_prebuilt"; then
+        echo "Using the ready-made program that talks to your music players."
+        install -m 755 "$_prebuilt" "$APP_DIR/bin/lyricBridge" \
+            || die "I couldn't put the music-player program where it belongs ($APP_DIR/bin). Please try again."
+        return 0
+    fi
+    # Fall back to building it from the included C source.
+    _cc=""
+    if command -v cc >/dev/null 2>&1; then _cc=cc;
+    elif command -v gcc >/dev/null 2>&1; then _cc=gcc; fi
+    _pkg=""
+    if command -v pkg-config >/dev/null 2>&1; then _pkg=pkg-config;
+    elif command -v pkgconf >/dev/null 2>&1; then _pkg=pkgconf; fi
+    if [ -z "$_cc" ] || [ -z "$_pkg" ] || [ ! -f "$SRC_DIR/bridge/lyric-bridge.c" ]; then
+        bridge_packages_die "no ready-made music-player program worked on this computer, and I can't build one here."
+    fi
+    _bus_flags=""
+    for _candidate in "libsystemd:" "libelogind:-DUSE_ELOGIND" "basu:-DUSE_BASU"; do
+        _lib="${_candidate%%:*}"
+        if "$_pkg" --exists "$_lib" 2>/dev/null; then
+            _bus_flags="${_candidate#*:} $("$_pkg" --cflags --libs "$_lib")"
+            break
+        fi
+    done
+    [ -n "$_bus_flags" ] \
+        || bridge_packages_die "no ready-made music-player program worked on this computer, and the pieces needed to build one are missing."
+    echo "Building the small program that talks to your music players..."
+    # shellcheck disable=SC2086 # _bus_flags is a word list
+    if ! "$_cc" -O2 -Wall -Wextra -s "$SRC_DIR/bridge/lyric-bridge.c" -o "$TMP/lyricBridge" $_bus_flags; then
+        bridge_packages_die "building the music-player program failed (see the compiler messages above)."
+    fi
+    bridge_runs "$TMP/lyricBridge" || die "the built music-player program didn't run. Please file a bug report."
+    install -m 755 "$TMP/lyricBridge" "$APP_DIR/bin/lyricBridge" \
+        || die "I couldn't put the music-player program where it belongs ($APP_DIR/bin). Please try again."
+}
+
+get_port() {
+    PORT=47523
+    _config="$CONFIG_DIR/config.json"
+    [ -f "$_config" ] || return 0
+    _val=$("$APP_DIR/python" -c '
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        print(int(json.load(f).get("port", 47523)))
+except Exception:
+    print(47523)
+' "$_config" 2>/dev/null || echo 47523)
+    case "$_val" in
+        ''|*[!0-9]*) _val=47523 ;;
+    esac
+    PORT="$_val"
+}
+
+check_helper_once() {
+    "$APP_DIR/python" -c '
+import sys, urllib.request
+port = sys.argv[1]
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+req = urllib.request.Request(
+    "http://127.0.0.1:%s/" % port,
+    headers={"Host": "127.0.0.1:%s" % port})
+try:
+    with opener.open(req, timeout=2) as resp:
+        sys.exit(0 if resp.getcode() == 200 else 1)
+except Exception:
+    sys.exit(1)
+' "$PORT"
+}
+
+wait_for_helper() {
+    _i=1
+    while [ "$_i" -le 15 ]; do
+        if check_helper_once; then
+            return 0
+        fi
+        sleep 1
+        _i=$((_i + 1))
+    done
+    return 1
+}
+
+stop_existing_service() {
+    if [ "$OS_NAME" = "linux" ]; then
+        _unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+        if have_systemd && [ -f "$_unit_dir/lovelylyrics.service" ]; then
+            systemctl --user stop lovelylyrics.service >/dev/null 2>&1 || true
+        fi
+        # A previous install that used the autostart fallback may still be
+        # running from the old app folder; stop it so the new one can start.
+        if command -v pgrep >/dev/null 2>&1; then
+            for _pid in $(pgrep -f "$APP_DIR/python -m lovelylyrics" 2>/dev/null || true); do
+                [ "$_pid" != "$$" ] && kill "$_pid" 2>/dev/null || true
+            done
+            for _pid in $(pgrep -f "$APP_DIR/venv/bin/python -m lovelylyrics" 2>/dev/null || true); do
+                [ "$_pid" != "$$" ] && kill "$_pid" 2>/dev/null || true
+            done
+        fi
+    else
+        if [ -f "$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist" ]; then
+            launchctl bootout "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+install_lyl() {
+    mkdir -p "$BIN_DIR"
+    if [ -f "$SRC_DIR/packaging/lyl" ]; then
+        render_template "$SRC_DIR/packaging/lyl" "$BIN_DIR/lyl" raw \
+            || die "I couldn't install the lyl command. Please try again."
+    else
+        {
+            printf '%s\n' '#!/bin/sh'
+            printf 'APP_DIR="${LYL_APP_DIR:-%s}"\n' "$APP_DIR"
+            printf '%s\n' 'PYTHONPATH="$APP_DIR/helper${PYTHONPATH:+:$PYTHONPATH}"'
+            printf '%s\n' 'export PYTHONPATH'
+            printf '%s\n' 'exec "$APP_DIR/python" -m lovelylyrics.cli "$@"'
+        } > "$BIN_DIR/lyl" || die "I couldn't install the lyl command. Please try again."
+    fi
+    chmod 755 "$BIN_DIR/lyl" || die "I couldn't install the lyl command. Please try again."
+    ln -sf "$BIN_DIR/lyl" "$BIN_DIR/LYL" || true
+    case ":$PATH:" in
+        *":$BIN_DIR:"*) return 0 ;;
+    esac
+    for _rc in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.zshrc"; do
+        [ -f "$_rc" ] || continue
+        if grep -Fq '$HOME/.local/bin' "$_rc" || grep -Fq "$BIN_DIR" "$_rc"; then
+            continue
+        fi
+        printf '\n# lovelylyrics\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$_rc" || true
+    done
+    echo "I put $BIN_DIR on your PATH. Open a new terminal, then type: lyl"
+}
+
+install_service_linux() {
+    if have_systemd; then
+        _unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+        mkdir -p "$_unit_dir"
+        install -d -m 0700 "$DATA_DIR" "$CACHE_DIR" 2>/dev/null || mkdir -p "$DATA_DIR" "$CACHE_DIR"
+        [ -f "$SRC_DIR/packaging/lovelylyrics.service" ] \
+            || { echo "Sorry - the download was incomplete (the service file was missing). Please run the install command again." >&2; return 1; }
+        render_template "$SRC_DIR/packaging/lovelylyrics.service" \
+            "$_unit_dir/lovelylyrics.service" systemd \
+            || { echo "Sorry - I couldn't write the service file. Please try again." >&2; return 1; }
+        systemctl --user daemon-reload >/dev/null 2>&1 \
+            || { echo "Sorry - systemd would not reload. See: journalctl --user -u lovelylyrics -n 50" >&2; return 1; }
+        systemctl --user enable lovelylyrics.service >/dev/null 2>&1 || true
+        systemctl --user restart lovelylyrics.service >/dev/null 2>&1 || true
+        if systemctl --user is-active --quiet lovelylyrics.service; then
+            return 0
+        fi
+        echo "Sorry - the service didn't start. See: journalctl --user -u lovelylyrics -n 50" >&2
+        return 1
+    fi
+    # No systemd user session: autostart at login + a detached start now.
+    _auto_dir="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+    mkdir -p "$_auto_dir" "$CACHE_DIR"
+    truncate_log_if_big
+    if [ -f "$SRC_DIR/packaging/lovelylyrics.desktop" ]; then
+        render_template "$SRC_DIR/packaging/lovelylyrics.desktop" \
+            "$_auto_dir/lovelylyrics.desktop" desktop \
+            || { echo "Sorry - I couldn't write the autostart file. Please try again." >&2; return 1; }
+    fi
+    if check_helper_once; then
+        return 0
+    fi
+    if command -v setsid >/dev/null 2>&1; then
+        PYTHONPATH="$APP_DIR/helper" setsid "$APP_DIR/python" -m lovelylyrics \
+            >>"$LOG_FILE" 2>&1 </dev/null &
+    elif command -v nohup >/dev/null 2>&1; then
+        PYTHONPATH="$APP_DIR/helper" nohup "$APP_DIR/python" -m lovelylyrics \
+            >>"$LOG_FILE" 2>&1 </dev/null &
+    else
+        PYTHONPATH="$APP_DIR/helper" "$APP_DIR/python" -m lovelylyrics \
+            >>"$LOG_FILE" 2>&1 </dev/null &
+    fi
+    return 0
+}
+
+install_service_macos() {
+    _plist_dir="$HOME/Library/LaunchAgents"
+    _log_dir="$HOME/Library/Logs/lovelylyrics"
+    mkdir -p "$_plist_dir" "$_log_dir"
+    truncate_log_if_big
+    _plist="$_plist_dir/$SERVICE_LABEL.plist"
+    [ -f "$SRC_DIR/packaging/io.github.wizhill05.lovelylyrics.plist" ] \
+        || { echo "Sorry - the download was incomplete (the service file was missing). Please run the install command again." >&2; return 1; }
+    render_template "$SRC_DIR/packaging/io.github.wizhill05.lovelylyrics.plist" \
+        "$_plist" xml \
+        || { echo "Sorry - I couldn't write the service file. Please try again." >&2; return 1; }
+    launchctl bootout "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1 || true
+    if launchctl bootstrap "gui/$(id -u)" "$_plist" >/dev/null 2>&1; then
+        launchctl kickstart -k "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1 || true
+        return 0
+    fi
+    if launchctl load "$_plist" >/dev/null 2>&1; then
+        return 0
+    fi
+    echo "Sorry - macOS would not register the background service. After installing, try: lyl restart" >&2
+    echo "More detail should appear in $LOG_FILE" >&2
+    return 1
+}
+
+resolve_source_root() {
+    if [ -d "$1/helper" ]; then
+        printf '%s' "$1"
+    elif [ -d "$1/lovelylyrics/helper" ]; then
+        printf '%s' "$1/lovelylyrics"
+    else
+        return 1
+    fi
+}
+
+copy_code() {
+    mkdir -p "$APP_DIR" "$DATA_DIR" "$CACHE_DIR" "$APP_DIR/bin"
+    rm -rf "$APP_DIR/helper" "$APP_DIR/web" "$APP_DIR/packaging" \
+        "$APP_DIR/bridge" "$APP_DIR/lovelylyrics" \
+        "$APP_DIR/lovelylyrics-helper" "$APP_DIR/lyricBridge"
+    for _old in "$APP_DIR"/bin/lyricBridge "$APP_DIR"/bin/lyricBridge-linux-*; do
+        [ -e "$_old" ] && rm -f "$_old"
+    done
+    cp -R "$SRC_DIR/helper" "$APP_DIR/helper" \
+        || die "copying the helper files failed. Please check the disk space and try again."
+    cp -R "$SRC_DIR/web" "$APP_DIR/web" \
+        || die "copying the web page files failed. Please check the disk space and try again."
+    if [ -d "$SRC_DIR/packaging" ]; then
+        cp -R "$SRC_DIR/packaging" "$APP_DIR/packaging" || true
+    fi
+    if [ -d "$SRC_DIR/bridge" ]; then
+        cp -R "$SRC_DIR/bridge" "$APP_DIR/bridge" || true
+    fi
+    for _f in LICENSE README.md CREDITS.md SECURITY.md; do
+        [ -f "$SRC_DIR/$_f" ] && cp "$SRC_DIR/$_f" "$APP_DIR/$_f" || true
+    done
+    find "$APP_DIR/helper" "$APP_DIR/web" -name __pycache__ -type d -prune \
+        -exec rm -rf {} \; 2>/dev/null || true
+    if [ -f "$SRC_DIR/VERSION" ]; then
+        cp "$SRC_DIR/VERSION" "$APP_DIR/VERSION" \
+            || die "I couldn't write the version file. Please try again."
+    else
+        _ver="dev"
+        if command -v git >/dev/null 2>&1; then
+            _ver=$(git -C "$SRC_DIR" describe --tags --always 2>/dev/null || echo dev)
+        fi
+        printf '%s\n' "$_ver" > "$APP_DIR/VERSION" \
+            || die "I couldn't write the version file. Please try again."
+    fi
+}
+
+# --------------------------------------------------------------------------
+# Main
+# --------------------------------------------------------------------------
+TMP=""
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/lovelylyrics-install.XXXXXX") \
+    || die "I couldn't make a temporary folder to work in. Please check your TMPDIR setting and try again."
+trap 'rm -rf "$TMP"' EXIT
+
+SCRIPT_DIR=""
+_script_path="${BASH_SOURCE[0]:-}"
+if [ -n "$_script_path" ] && [ -f "$_script_path" ]; then
+    SCRIPT_DIR=$(cd "$(dirname "$_script_path")" 2>/dev/null && pwd || echo "")
 fi
-echo "Open http://127.0.0.1:$PORT/ in your browser and play some music."
+
+SRC_DIR=""
+SOURCE_RAW=""
+if [ -n "${LYL_SOURCE:-}" ]; then
+    [ -d "$LYL_SOURCE" ] \
+        || die "LYL_SOURCE points at $LYL_SOURCE, which is not a folder. Please fix it and try again."
+    SOURCE_RAW="$LYL_SOURCE"
+elif [ -n "${LYL_DOWNLOAD:-}" ]; then
+    echo "Downloading lovelylyrics..."
+    mkdir -p "$TMP/dl"
+    download_file "$LYL_DOWNLOAD" "$TMP/dl/lovelylyrics.tar.gz" \
+        || die "I couldn't download lovelylyrics from $LYL_DOWNLOAD. Check your internet connection, then run the install command again."
+    mkdir -p "$TMP/dl/extract"
+    tar -xzf "$TMP/dl/lovelylyrics.tar.gz" -C "$TMP/dl/extract" \
+        || die "that download didn't look like a lovelylyrics archive. Please check the URL and try again."
+    SOURCE_RAW="$TMP/dl/extract"
+elif [ -n "$SCRIPT_DIR" ] && [ -d "$SCRIPT_DIR/helper" ] && [ -f "$SCRIPT_DIR/web/index.html" ]; then
+    SOURCE_RAW="$SCRIPT_DIR"
+else
+    if [ -n "${LYL_VERSION:-}" ]; then
+        _url="$REPO_URL/releases/download/$LYL_VERSION/lovelylyrics.tar.gz"
+    else
+        _url="$REPO_URL/releases/latest/download/lovelylyrics.tar.gz"
+    fi
+    echo "Downloading lovelylyrics..."
+    mkdir -p "$TMP/dl"
+    download_file "$_url" "$TMP/dl/lovelylyrics.tar.gz" \
+        || die "I couldn't download lovelylyrics from $_url. Check your internet connection, then run the install command again."
+    mkdir -p "$TMP/dl/extract"
+    tar -xzf "$TMP/dl/lovelylyrics.tar.gz" -C "$TMP/dl/extract" \
+        || die "that download didn't look like a lovelylyrics archive. Please run the install command again."
+    SOURCE_RAW="$TMP/dl/extract"
+fi
+
+SRC_DIR=$(resolve_source_root "$SOURCE_RAW") \
+    || die "the files I found don't look like a lovelylyrics install (no helper folder). Please try again."
+[ -d "$SRC_DIR/helper" ] && [ -f "$SRC_DIR/web/index.html" ] \
+    || die "the lovelylyrics files look incomplete. Please run the install command again."
+
+if [ "$NO_START" != "1" ]; then
+    stop_existing_service
+fi
+
+copy_code
+setup_python
+if [ "$OS_NAME" = "linux" ]; then
+    install_linux_bridge
+fi
+get_port
+
+install_lyl
+
+VERSION_TEXT=$(head -n 1 "$APP_DIR/VERSION" 2>/dev/null | tr -d '\r' || echo "")
+[ -n "$VERSION_TEXT" ] || VERSION_TEXT="dev"
+
+if [ "$NO_START" = "1" ]; then
+    echo "Done! lovelylyrics $VERSION_TEXT is installed (not started, as requested)."
+    echo "Start it with: lyl start   (open a new terminal first if lyl is not found)"
+    exit 0
+fi
+
+echo "Starting in the background..."
+if [ "$OS_NAME" = "linux" ]; then
+    install_service_linux || SERVICE_OK=0
+else
+    install_service_macos || SERVICE_OK=0
+fi
+
+if wait_for_helper; then
+    echo ""
+    echo "Done! lovelylyrics $VERSION_TEXT is installed and running."
+    echo "Type lyl to open it. (Type lyl help to see the other commands.)"
+    exit 0
+fi
+
+echo "Sorry - lovelylyrics $VERSION_TEXT is installed, but it didn't start answering within 15 seconds." >&2
+if [ "$OS_NAME" = "linux" ]; then
+    echo "Try: lyl logs   (or: journalctl --user -u lovelylyrics -n 50)" >&2
+else
+    echo "Try: lyl logs   (the log file is $LOG_FILE)" >&2
+fi
+exit 1

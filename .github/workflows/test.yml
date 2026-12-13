@@ -1,0 +1,246 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc pkg-config libsystemd-dev python3-gi python3-dbus dbus
+      - name: Unit tests
+        run: |
+          python3 -m unittest tests/test_helper.py tests/test_offset_race.py
+          python3 -m unittest discover -s tests/ref -p 'test_*.py'
+      - name: Installer tests
+        run: python3 -m unittest tests/test_installer.py -v
+      - name: Browser checks (full existing suite)
+        run: |
+          (cd tests/browser && npm install)
+          tests/run_all.sh
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit tests
+        run: python -m unittest tests/test_helper.py tests/test_offset_race.py
+      - name: Install in local mode
+        env:
+          LYL_SOURCE: ${{ github.workspace }}
+        run: ./install.sh
+      - name: lyl status reports running
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          hash -r || true
+          lyl status
+      - name: Helper answers with the X-Lovelylyrics header
+        run: |
+          curl -fsS -D - -o /dev/null "http://127.0.0.1:47523/" | tee /tmp/headers.txt
+          grep -qi '^X-Lovelylyrics:' /tmp/headers.txt
+      - name: WebSocket /ws gets hello
+        run: |
+          python3 - <<'PY'
+          import base64, os, socket, struct
+          key = base64.b64encode(os.urandom(16)).decode()
+          req = (
+              "GET /ws HTTP/1.1\r\n"
+              "Host: 127.0.0.1:47523\r\n"
+              "Origin: http://127.0.0.1:47523\r\n"
+              "Upgrade: websocket\r\n"
+              "Connection: Upgrade\r\n"
+              "Sec-WebSocket-Key: %s\r\n"
+              "Sec-WebSocket-Version: 13\r\n"
+              "\r\n" % key)
+          s = socket.create_connection(("127.0.0.1", 47523), timeout=10)
+          s.sendall(req.encode())
+          buf = b""
+          while b"\r\n\r\n" not in buf:
+              chunk = s.recv(4096)
+              if not chunk:
+                  raise SystemExit("connection closed during handshake")
+              buf += chunk
+          head, buf = buf.split(b"\r\n\r\n", 1)
+          assert b"101" in head.splitlines()[0], head
+          def read_exact(n):
+              global buf
+              while len(buf) < n:
+                  chunk = s.recv(4096)
+                  if not chunk:
+                      raise SystemExit("connection closed")
+                  buf += chunk
+              out, buf2 = buf[:n], buf[n:]
+              buf = buf2
+              return out
+          payload = b""
+          while True:
+              b1, b2 = read_exact(2)
+              fin, opcode = b1 & 0x80, b1 & 0x0F
+              ln = b2 & 0x7F
+              if ln == 126:
+                  ln = struct.unpack(">H", read_exact(2))[0]
+              elif ln == 127:
+                  ln = struct.unpack(">Q", read_exact(8))[0]
+              if opcode == 9:
+                  read_exact(ln)
+                  continue
+              payload += read_exact(ln)
+              if fin:
+                  break
+          assert b'"hello"' in payload or b"hello" in payload, payload
+          print("hello received:", payload[:120])
+          PY
+      - name: lyl stop and start
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          hash -r || true
+          lyl stop
+          if lyl status; then
+            echo "lyl status should fail after lyl stop"
+            exit 1
+          fi
+          lyl start
+          lyl status
+          curl -fsS -o /dev/null "http://127.0.0.1:47523/"
+      - name: lyl uninstall
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          lyl uninstall
+          hash -r || true
+          test ! -e "$HOME/Library/Application Support/lovelylyrics/app"
+          if command -v lyl >/dev/null 2>&1; then
+            echo "lyl should be gone after uninstall"
+            exit 1
+          fi
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Unit tests
+        run: python -m unittest tests/test_helper.py tests/test_offset_race.py
+      - name: Parse install.ps1 under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD "install.ps1"), [ref]$tokens, [ref]$errors)
+          if ($errors -and $errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Host $_.Message }
+            throw "install.ps1 does not parse under Windows PowerShell 5.1"
+          }
+      - name: Install in local mode and check it runs
+        env:
+          LYL_SOURCE: ${{ github.workspace }}
+        shell: pwsh
+        run: |
+          Set-ExecutionPolicy -Scope Process Bypass -Force
+          $env:LYL_DEBUG = '1'
+          .\install.ps1
+          lyl status
+          if ($LASTEXITCODE -ne 0) { throw "lyl status should report running" }
+          $resp = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:47523/" -TimeoutSec 10
+          if ($resp.StatusCode -ne 200) { throw "GET / was not 200" }
+          $header = $null
+          if ($resp.Headers -contains 'X-Lovelylyrics') { $header = $resp.Headers['X-Lovelylyrics'] }
+          if (-not $header) { throw "GET / had no X-Lovelylyrics header" }
+          Write-Host "X-Lovelylyrics: $header"
+      - name: WebSocket /ws gets hello
+        shell: pwsh
+        run: |
+          $wsScript = @'
+          import base64, os, socket, struct
+          key = base64.b64encode(os.urandom(16)).decode()
+          req = (
+              "GET /ws HTTP/1.1\r\n"
+              "Host: 127.0.0.1:47523\r\n"
+              "Origin: http://127.0.0.1:47523\r\n"
+              "Upgrade: websocket\r\n"
+              "Connection: Upgrade\r\n"
+              "Sec-WebSocket-Key: %s\r\n"
+              "Sec-WebSocket-Version: 13\r\n"
+              "\r\n" % key)
+          s = socket.create_connection(("127.0.0.1", 47523), timeout=10)
+          s.sendall(req.encode())
+          buf = b""
+          while b"\r\n\r\n" not in buf:
+              chunk = s.recv(4096)
+              if not chunk:
+                  raise SystemExit("connection closed during handshake")
+              buf += chunk
+          head, buf = buf.split(b"\r\n\r\n", 1)
+          assert b"101" in head.splitlines()[0], head
+          def read_exact(n):
+              global buf
+              while len(buf) < n:
+                  chunk = s.recv(4096)
+                  if not chunk:
+                      raise SystemExit("connection closed")
+                  buf += chunk
+              out, buf2 = buf[:n], buf[n:]
+              buf = buf2
+              return out
+          payload = b""
+          while True:
+              b1, b2 = read_exact(2)
+              fin, opcode = b1 & 0x80, b1 & 0x0F
+              ln = b2 & 0x7F
+              if ln == 126:
+                  ln = struct.unpack(">H", read_exact(2))[0]
+              elif ln == 127:
+                  ln = struct.unpack(">Q", read_exact(8))[0]
+              if opcode == 9:
+                  read_exact(ln)
+                  continue
+              payload += read_exact(ln)
+              if fin:
+                  break
+          assert b"hello" in payload, payload
+          print("hello received:", payload[:120])
+          '@
+          $wsScript | python -
+          if ($LASTEXITCODE -ne 0) { throw "websocket hello check failed" }
+      - name: lyl stop and start
+        shell: pwsh
+        run: |
+          $lyl = Join-Path $env:LOCALAPPDATA "lovelylyrics\bin\lyl.cmd"
+          & $lyl stop
+          if ($LASTEXITCODE -ne 0) { throw "lyl stop failed" }
+          & $lyl status
+          if ($LASTEXITCODE -ne 3) { throw "lyl status should exit 3 after stop (got $LASTEXITCODE)" }
+          & $lyl start
+          if ($LASTEXITCODE -ne 0) { throw "lyl start failed" }
+          & $lyl status
+          if ($LASTEXITCODE -ne 0) { throw "lyl status should report running after start" }
+          $resp = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:47523/" -TimeoutSec 10
+          if ($resp.StatusCode -ne 200) { throw "GET / was not 200 after restart" }
+      - name: lyl uninstall
+        shell: pwsh
+        run: |
+          $lyl = Join-Path $env:LOCALAPPDATA "lovelylyrics\bin\lyl.cmd"
+          & $lyl uninstall
+          if ($LASTEXITCODE -ne 0) { throw "lyl uninstall failed" }
+          $appDir = Join-Path $env:LOCALAPPDATA "lovelylyrics\app"
+          if (Test-Path -LiteralPath $appDir) { throw "app folder should be gone after uninstall" }
+          $task = Get-ScheduledTask -TaskName "lovelylyrics" -ErrorAction SilentlyContinue
+          if ($task) { throw "scheduled task should be gone after uninstall" }
+          $shortcutPath = Join-Path ([Environment]::GetFolderPath("Startup")) "lovelylyrics.lnk"
+          if (Test-Path -LiteralPath $shortcutPath) { throw "startup shortcut should be gone after uninstall" }

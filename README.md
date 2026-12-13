@@ -6,35 +6,71 @@ A web version of [ilovelyrics](https://github.com/Wizhill05/ilovelyrics), the KD
 small helper runs on your computer, watches your music players (MPRIS: Spotify, VLC, Elisa,
 browsers, mpv with mpris…), finds the lyrics, and serves the page at `http://127.0.0.1:47523/`.
 
-Linux only for now.
+Works on Linux, macOS and Windows (10/11). No admin password is needed.
 
 ## Install
 
-You need Python 3.8+, gcc, pkg-config and the sd-bus headers:
+Copy-paste one line, wait for "Done!", then play a song.
 
-| Distribution | Command |
-| --- | --- |
-| Debian, Ubuntu | `sudo apt install python3 gcc pkg-config libsystemd-dev` |
-| Fedora | `sudo dnf install python3 gcc pkgconf systemd-devel` |
-| Arch, Manjaro | `sudo pacman -S --needed python gcc pkgconf systemd-libs` |
+**Windows** — open PowerShell and paste:
 
-Then:
-
-```sh
-git clone https://github.com/Wizhill05/lovelylyrics.git
-cd lovelylyrics
-./install.sh
+```powershell
+irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1 | iex
 ```
 
-This builds the player bridge, copies everything to `~/.local/lib/lovelylyrics`, and starts the
-`lovelylyrics` systemd **user** service, which then starts with your session. Open
-<http://127.0.0.1:47523/> and play a song.
+**macOS** — open Terminal and paste:
 
-- Upgrade: `git pull && ./install.sh`
-- Remove: `./install.sh --uninstall`
-- Logs: `journalctl --user -u lovelylyrics -f`
-- Without installing: `gcc -O2 bridge/lyric-bridge.c -o build/lyricBridge $(pkg-config --cflags --libs libsystemd)`
-  then `helper/lovelylyrics-helper -v`
+```sh
+curl -fsSL https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.sh | bash
+```
+
+**Linux** — open a terminal and paste the same line as macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.sh | bash
+```
+
+The first install also sets up a small, private copy of Python just for lovelylyrics (about
+30 MB, one time). On Linux your existing Python 3.8+ is used when there is one. When it finishes,
+open a **new** terminal/PowerShell window if `lyl` is not found, and type:
+
+```sh
+lyl
+```
+
+That opens the lyrics page in your browser. The helper keeps running in the background and starts
+again when you sign in. On Linux it needs the small program that talks to your music players: the
+installer uses a ready-made copy when one works on your computer, builds it when the developer
+pieces are already installed, and otherwise stops with the exact package command to run
+(`sudo apt install gcc pkg-config libsystemd-dev` on Debian/Ubuntu, `sudo dnf install gcc pkgconf
+systemd-devel` on Fedora, `sudo pacman -S --needed gcc pkgconf systemd-libs` on Arch, and
+`sudo zypper install gcc pkgconf systemd-devel` on openSUSE). Run the install line again after that.
+
+### The `lyl` command
+
+| Command | Does |
+| --- | --- |
+| `lyl` or `lyl open` | Open the lyrics page (starts the helper first if needed) |
+| `lyl status` | Is it running? Which version and port? |
+| `lyl start` / `lyl stop` / `lyl restart` | Start, stop or restart the background helper |
+| `lyl logs` | Show the last log lines (`lyl logs -f` to follow) |
+| `lyl update` | Download and install the newest version |
+| `lyl version` | Print the installed version |
+| `lyl help` | Show all commands |
+
+### Remove it
+
+```sh
+lyl uninstall
+```
+
+Your saved lyrics and timing fixes are kept. Add `--purge` (`lyl uninstall --purge`) to delete
+those too. If the `lyl` command itself is already gone, run `./install.sh --uninstall` (Linux/macOS)
+or `.\install.ps1 -Uninstall` (Windows) from a checkout.
+
+For developers: `git clone https://github.com/Wizhill05/lovelylyrics.git && cd lovelylyrics &&
+./install.sh` installs from the checkout (on Windows: `.\install.ps1`); re-running either upgrades
+in place and keeps your data.
 
 ## Using it
 

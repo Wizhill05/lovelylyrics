@@ -5,7 +5,9 @@ After=dbus.socket
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/env python3 "@PREFIX@/lovelylyrics-helper"
+ExecStart="@APP_DIR@/python" -m lovelylyrics
+WorkingDirectory=@APP_DIR@
+Environment="PYTHONPATH=@APP_DIR@/helper"
 Restart=on-failure
 RestartSec=3
 # Listens on loopback only (127.0.0.1 and ::1); it still needs outbound network access
@@ -15,7 +17,7 @@ UMask=0077
 ProtectSystem=strict
 ProtectHome=read-only
 # If config.json sets a different lyrics_dir or offsets_file, add those paths here too.
-ReadWritePaths=%h/.local/share/lovelylyrics %h/.cache/lovelylyrics
+ReadWritePaths=@DATA_DIR@ @CACHE_DIR@
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
 RestrictNamespaces=yes

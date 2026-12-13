@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=lovelylyrics
+Comment=Live lyrics in your browser (starts when you sign in)
+Exec="@APP_DIR@/python" -m lovelylyrics
+Icon=utilities-media
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
