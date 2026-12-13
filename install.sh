@@ -298,6 +298,8 @@ setup_python() {
         echo "Setting up Python (one time, ~30 MB)..."
         ensure_uv
         rm -rf "$APP_DIR/venv"
+        # Python lives inside the app folder (lyl uninstall removes it); uv's cache is temporary.
+        UV_PYTHON_INSTALL_DIR="$APP_DIR/python-runtime" UV_CACHE_DIR="$TMP/uv-cache" \
         "$APP_DIR/bin/uv" venv --python 3.12 "$APP_DIR/venv" \
             || die "I couldn't set up Python. Reading the message above may help; then run the install command again."
         INTERPRETER="$APP_DIR/venv/bin/python"

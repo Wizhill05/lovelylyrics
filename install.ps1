@@ -300,8 +300,9 @@ function Lyl-InstallWindowsService {
     $registered = $false
     try {
         $action = New-ScheduledTaskAction -Execute $PythonW -Argument ('"{0}"' -f $WrapperPath) -WorkingDirectory $Paths["AppDir"]
-        $trigger = New-ScheduledTaskTrigger -AtLogOn
         $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        # Bound to this user: a trigger for "any user" needs admin rights.
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
         $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
         try {
@@ -728,6 +729,10 @@ function Invoke-LylInstallerMain {
 
         try {
             Lyl-RemoveIfExists -Path $venvDir -Recurse
+            # Keep Python inside the app folder (removed by lyl uninstall) and uv's download
+            # cache in the temporary folder (removed when this script ends).
+            $env:UV_PYTHON_INSTALL_DIR = Join-Path $appDir "python-runtime"
+            $env:UV_CACHE_DIR = Join-Path $tempRoot "uv-cache"
             & $uvExe venv --python 3.12 $venvDir
             if ($LASTEXITCODE -ne 0) {
                 throw "uv venv failed with exit code $LASTEXITCODE"

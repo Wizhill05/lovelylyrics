@@ -19,7 +19,7 @@ class WindowsSourceInHelperTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         session = fakes.FakeSession(app_id="Spotify.exe", title="Made Up Win Song", artist="Nobody Real",
-                                    status=4, tl=fakes.timeline(position_s=10, updated=fakes.NOW))
+                                    status=4, tl=fakes.timeline(position_s=10, updated=fakes.now()))
         manager = fakes.FakeManager([session])
 
         class Manager:

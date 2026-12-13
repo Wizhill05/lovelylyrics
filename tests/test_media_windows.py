@@ -25,6 +25,11 @@ sys.path.insert(0, str(ROOT / "helper"))
 from lovelylyrics import media_windows as mw  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
+
+
+def now():
+    """The time of the call (NOW is import time, which is stale in a long test run)."""
+    return datetime.now(timezone.utc)
 JPG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
@@ -96,7 +101,7 @@ def timeline(position_s=10.0, length_s=200.0, start_s=0.0, updated=None):
         start_time=timedelta(seconds=start_s),
         end_time=timedelta(seconds=start_s + length_s),
         position=timedelta(seconds=position_s),
-        last_updated_time=updated if updated is not None else NOW,
+        last_updated_time=updated if updated is not None else now(),
         min_seek_time=timedelta(0), max_seek_time=timedelta(seconds=length_s))
 
 
@@ -326,7 +331,7 @@ class RefreshTest(unittest.IsolatedAsyncioTestCase):
     async def test_tick_building(self):
         thumb = FakeThumbnail(JPG)
         sess = FakeSession(tl=timeline(position_s=10, length_s=200,
-                                       updated=NOW - timedelta(seconds=5)),
+                                       updated=now() - timedelta(seconds=5)),
                            thumbnail=thumb)
         src = self.source()
         src._manager = FakeManager([sess])
@@ -357,7 +362,7 @@ class RefreshTest(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(cover_path.name, r"^cover-[0-9a-f]{16}\.jpg$")
 
     async def test_no_tick_when_nothing_changed_then_tick_on_seek_and_track(self):
-        sess = FakeSession(tl=timeline(position_s=10, updated=NOW))
+        sess = FakeSession(tl=timeline(position_s=10, updated=now()))
         src = self.source()
         src._manager = FakeManager([sess])
         await src._refresh()
@@ -365,7 +370,7 @@ class RefreshTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(ticks_of(self.msgs)), 1)
         # seek while paused: +30 s
         sess.status = 5
-        sess._tl = timeline(position_s=40, updated=NOW)
+        sess._tl = timeline(position_s=40, updated=now())
         await src._refresh()
         self.assertEqual(len(ticks_of(self.msgs)), 2)
         self.assertEqual(ticks_of(self.msgs)[-1]["info"]["status"], "Paused")
@@ -373,7 +378,7 @@ class RefreshTest(unittest.IsolatedAsyncioTestCase):
         # track change
         sess._props = SimpleNamespace(title="Next Song", artist="The Band",
                                       album_title="The Album", thumbnail=None)
-        sess._tl = timeline(position_s=0, updated=NOW)
+        sess._tl = timeline(position_s=0, updated=now())
         await src._refresh()
         self.assertEqual(len(ticks_of(self.msgs)), 3)
         self.assertEqual(ticks_of(self.msgs)[-1]["info"]["title"], "Next Song")
@@ -457,7 +462,7 @@ class RefreshTest(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(remaining), 8)
 
     async def test_artists_split_in_tick(self):
-        sess = FakeSession(artist="A, B & C", tl=timeline(updated=NOW))
+        sess = FakeSession(artist="A, B & C", tl=timeline(updated=now()))
         src = self.source()
         src._manager = FakeManager([sess])
         await src._refresh()
@@ -479,7 +484,7 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         return src
 
     async def test_play_pause_next_seek_dispatch(self):
-        sess = FakeSession(status=5, tl=timeline(start_s=5, updated=NOW))  # paused
+        sess = FakeSession(status=5, tl=timeline(start_s=5, updated=now()))  # paused
         src = self.source(sess)
         await src._refresh()
         player = ticks_of(self.msgs)[-1]["player"]
@@ -507,7 +512,7 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(results_of(self.msgs)[-1]["ok"])
 
     async def test_player_mismatch_is_gone(self):
-        sess = FakeSession(status=4, tl=timeline(updated=NOW))
+        sess = FakeSession(status=4, tl=timeline(updated=now()))
         src = self.source(sess)
         await src._refresh()
         src.command({"cmd": "next", "player": "win:someoneelse.exe", "posMs": 0, "seq": "9"})
@@ -518,7 +523,7 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sess.calls, [])
 
     async def test_pause_confirmation_timeout(self):
-        sess = FakeSession(status=4, tl=timeline(updated=NOW))
+        sess = FakeSession(status=4, tl=timeline(updated=now()))
         src = self.source(sess)
         await src._refresh()
         player = ticks_of(self.msgs)[-1]["player"]
@@ -537,7 +542,7 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["action"], "pause")
 
     async def test_seek_timedelta_fallback(self):
-        sess = FakeSession(status=4, tl=timeline(start_s=5, updated=NOW))
+        sess = FakeSession(status=4, tl=timeline(start_s=5, updated=now()))
 
         async def picky_seek(arg):
             if isinstance(arg, int):
@@ -555,7 +560,7 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sess.seek_args[-1], timedelta(seconds=17))
 
     async def test_sync_reemits_tick_without_result(self):
-        sess = FakeSession(status=4, tl=timeline(updated=NOW))
+        sess = FakeSession(status=4, tl=timeline(updated=now()))
         src = self.source(sess)
         await src._refresh()
         self.assertEqual(len(ticks_of(self.msgs)), 1)
@@ -570,7 +575,7 @@ class RunLoopTest(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         msgs = []
-        sess = FakeSession(status=4, tl=timeline(position_s=10, updated=NOW))
+        sess = FakeSession(status=4, tl=timeline(position_s=10, updated=now()))
         manager = FakeManager([sess])
 
         class FakeMgrCls:

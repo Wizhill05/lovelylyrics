@@ -152,10 +152,24 @@ def _start_detached():
         log = open(str(paths.log_file()), "ab")
     except OSError:
         log = subprocess.DEVNULL
+    cmd = [_app_python(), "-m", "lovelylyrics"]
+    kw = {"start_new_session": True}
+    if _platform() == "win32":
+        # The installer's launcher sets up the log itself; without it, plain -m lovelylyrics.
+        wrapper = paths.app_dir() / "run-helper.pyw"
+        if wrapper.is_file():
+            cmd = [_app_python(), str(wrapper)]
+            if log is not subprocess.DEVNULL:
+                log.close()
+                log = subprocess.DEVNULL
+        # start_new_session means nothing on Windows: detach from this console instead, so
+        # the helper keeps running when the terminal window is closed.
+        kw = {"creationflags": getattr(subprocess, "DETACHED_PROCESS", 0x8)
+              | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+              | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+              "close_fds": True}
     try:
-        proc = subprocess.Popen([_app_python(), "-m", "lovelylyrics"], env=env,
-                                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                start_new_session=True)
+        proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **kw)
     except OSError:
         return False
     finally:
