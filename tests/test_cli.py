@@ -350,6 +350,28 @@ class UninstallTests(unittest.TestCase):
             self.addCleanup(p.stop)
         return dirs
 
+    def test_windows_leaves_a_marker_when_the_app_folder_is_in_use(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dirs = self._setup(tmp)
+            (dirs["bin"] / "lyly.cmd").write_text("@echo off\r\n", encoding="utf-8")
+            with mock.patch.object(sys, "platform", "win32"), \
+                    mock.patch.object(cli.shutil, "rmtree"):  # files in use: nothing goes
+                rc, out, _ = run_cli(["uninstall", "--yes"])
+            self.assertEqual(rc, 0, out)
+            self.assertTrue((Path(tmp) / "uninstall-pending").is_file())
+            # lyly.cmd is still being read by cmd.exe; it deletes itself after the marker.
+            self.assertTrue((dirs["bin"] / "lyly.cmd").is_file())
+            self.assertTrue(dirs["data"].exists())
+
+    def test_windows_removes_the_app_folder_at_once_when_it_can(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dirs = self._setup(tmp)
+            with mock.patch.object(sys, "platform", "win32"):
+                rc, out, _ = run_cli(["uninstall", "--yes"])
+            self.assertEqual(rc, 0, out)
+            self.assertFalse(dirs["app"].exists())
+            self.assertFalse((Path(tmp) / "uninstall-pending").exists())
+
     def test_declined_prompt_removes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             dirs = self._setup(tmp)

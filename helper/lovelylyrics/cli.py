@@ -617,33 +617,26 @@ def _remove_tree(path):
     return _remove(path)
 
 
-def _windows_remove_after_exit(targets):
-    """Start a hidden PowerShell that waits for this process to exit, then deletes targets."""
-    quoted = []
-    for t in targets:
-        try:
-            resolved = t.resolve()
-        except OSError:
-            return False
-        if resolved == Path.home() or len(resolved.parts) < 3:
-            print(f"Refusing to remove a suspicious path: {resolved}")
-            return False
-        quoted.append("'" + str(resolved).replace("'", "''") + "'")
-    script = (f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; "
-              f"foreach ($p in @({', '.join(quoted)})) {{ for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $p); $i++) "
-              "{ Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue; "
-              "if (Test-Path -LiteralPath $p) { Start-Sleep -Seconds 1 } } }")
-    shell = shutil.which("powershell") or shutil.which("pwsh")
-    if not shell:
-        return False
-    flags = (getattr(subprocess, "DETACHED_PROCESS", 0x8)
-             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
-             | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+def windows_uninstall_marker():
+    return paths.app_dir().parent / "uninstall-pending"
+
+
+def _windows_remove_after_exit(app):
+    """Windows will not delete the Python running this command (it lives in the app folder),
+    nor lyly.cmd while cmd.exe reads it. Remove what we can now and leave a marker: lyly.cmd
+    sees it after Python exits and deletes the app folder and itself."""
     try:
-        subprocess.Popen([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                          "-WindowStyle", "Hidden", "-Command", script],
-                         cwd=str(Path.home()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+        resolved = app.resolve()
+    except OSError:
+        return False
+    if resolved == Path.home() or len(resolved.parts) < 3:
+        print(f"Refusing to remove a suspicious path: {resolved}")
+        return False
+    shutil.rmtree(resolved, ignore_errors=True)
+    if not resolved.exists():
+        return True
+    try:
+        windows_uninstall_marker().write_text("lyly uninstall\n", encoding="utf-8")
     except OSError:
         return False
     return True
@@ -686,7 +679,7 @@ def cmd_uninstall(yes=False, purge=False):
     if _platform() == "win32":
         # This very command runs from the app folder's Python (and lyly.cmd), which Windows
         # will not delete while in use: remove them once this process has exited.
-        ok = _windows_remove_after_exit([paths.app_dir(), bindir / "lyly.cmd"]) and ok
+        ok = _windows_remove_after_exit(paths.app_dir()) and ok
     else:
         for name in ("lyly", "LYLY"):
             ok = _remove(bindir / name) and ok

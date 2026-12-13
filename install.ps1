@@ -793,6 +793,9 @@ function Invoke-LylInstallerMain {
             return $false
         }
 
+        # A leftover marker from an unfinished "lyly uninstall" would make lyly.cmd delete this install.
+        Lyl-RemoveIfExists -Path (Join-Path (Split-Path -Parent $binDir) "uninstall-pending")
+
         try {
             $lylDest = Join-Path $binDir "lyly.cmd"
             $lylSrc = Join-Path (Join-Path $sourceRoot "packaging") "lyly.cmd"
