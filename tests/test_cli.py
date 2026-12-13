@@ -123,10 +123,19 @@ class StatusAndServiceCmdTests(unittest.TestCase):
     def test_start_stop_restart(self):
         for cmd, word in (("start", "started"), ("stop", "stopped"), ("restart", "restarted")):
             with self.subTest(cmd=cmd), \
-                    mock.patch.object(cli, f"service_{cmd}", return_value=True):
+                    mock.patch.object(cli, f"service_{cmd}", return_value=True), \
+                    mock.patch.object(cli, "wait_for_helper", return_value="1.0"):
                 rc, out, _ = run_cli([cmd])
                 self.assertEqual(rc, 0)
                 self.assertIn(word, out)
+
+    def test_start_waits_until_the_helper_answers(self):
+        with mock.patch.object(cli, "service_start", return_value=True), \
+                mock.patch.object(cli, "wait_for_helper", return_value=None) as wait:
+            rc, out, _ = run_cli(["start"])
+        wait.assert_called_once()
+        self.assertEqual(rc, 1)
+        self.assertIn("not answering yet", out)
 
     def test_start_failure_is_friendly(self):
         with mock.patch.object(cli, "service_start", return_value=False):

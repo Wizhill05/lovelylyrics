@@ -470,10 +470,18 @@ def cmd_status():
     return 0 if running else 3
 
 
+def _report_started(word):
+    """After the service manager accepted the start, wait until the helper answers."""
+    if wait_for_helper() is not None:
+        print(f"lovelylyrics {word}.")
+        return 0
+    print(f"lovelylyrics was {word} but is not answering yet. Try: lyly status  (or: lyly logs)")
+    return 1
+
+
 def cmd_start():
     if service_start():
-        print("lovelylyrics started.")
-        return 0
+        return _report_started("started")
     print("Could not start lovelylyrics. Try: lyly logs  (then: lyly help)")
     return 1
 
@@ -488,8 +496,7 @@ def cmd_stop():
 
 def cmd_restart():
     if service_restart():
-        print("lovelylyrics restarted.")
-        return 0
+        return _report_started("restarted")
     print("Could not restart lovelylyrics. Try: lyly logs  (then: lyly help)")
     return 1
 

@@ -160,7 +160,7 @@ jobs:
           $resp = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:47523/" -TimeoutSec 10
           if ($resp.StatusCode -ne 200) { throw "GET / was not 200" }
           $header = $null
-          if ($resp.Headers -contains 'X-Lovelylyrics') { $header = $resp.Headers['X-Lovelylyrics'] }
+          $header = $resp.Headers['X-Lovelylyrics']  # string or string[]; null when missing
           if (-not $header) { throw "GET / had no X-Lovelylyrics header" }
           Write-Host "X-Lovelylyrics: $header"
       - name: WebSocket /ws gets hello
