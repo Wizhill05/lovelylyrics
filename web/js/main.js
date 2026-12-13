@@ -320,6 +320,7 @@ window.addEventListener("keydown", (e) => {
 // Mouse wheel anywhere on the lyrics: timing nudge. Up = lyrics earlier. Shift 10 ms, Ctrl 250 ms.
 let wheelAcc = 0;
 stage.addEventListener("wheel", (e) => {
+    if (theme && theme.constructor.ownsWheel) return; // this theme scrolls its lyrics instead
     if (e.ctrlKey && !e.deltaMode && Math.abs(e.deltaY) < 10) return; // pinch zoom on touchpads
     e.preventDefault();
     const delta = -(e.deltaY || e.deltaX) * (e.deltaMode === 1 ? 40 : 1);

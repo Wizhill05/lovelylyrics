@@ -207,6 +207,33 @@ try {
         await sleep(2500);
         check(`theme ${t} loads`, ok);
         await page.screenshot({ path: `${outDir}/${t}.png` });
+        if (t === "sheet") {
+            const s1 = await page.evaluate(() => {
+                const b = window.lovelylyrics.backend;
+                const row = document.querySelector(".wl-row .wl-active")?.closest(".wl-row");
+                return { idx: row ? Number(row.dataset.index) : -9, want: b.activeLineIndex,
+                    lit: [...(row?.querySelectorAll(".wl-ch") || [])].filter((c) => c.style.color === "rgb(255, 255, 255)").length };
+            });
+            check("sheet: the sung line is the active one", s1.idx === s1.want, `${s1.idx} vs ${s1.want}`);
+            check("sheet: letters of the sung line light up", s1.lit > 0, `${s1.lit} lit letters`);
+            const offBefore = await page.evaluate(() => window.lovelylyrics.backend.trackOffsetMs);
+            await page.mouse.move(900, 400);
+            await page.mouse.wheel({ deltaY: 300 });
+            await sleep(300);
+            const offAfter = await page.evaluate(() => window.lovelylyrics.backend.trackOffsetMs);
+            check("sheet: the wheel scrolls instead of changing the timing", offBefore === offAfter);
+            check("sheet: scrolling shows 'Back to the song'", await page.$eval(".sheet-resume", (e) => !e.hidden));
+            const target = await page.evaluate(() => {
+                const rows = [...document.querySelectorAll(".wl-row")];
+                const b = window.lovelylyrics.backend;
+                const r = rows[Math.min(rows.length - 1, b.activeLineIndex + 6)];
+                r.click();
+                return Number(r.dataset.index);
+            });
+            await sleep(700);
+            const now = await page.evaluate(() => window.lovelylyrics.backend.activeLineIndex);
+            check("sheet: clicking a line seeks there", Math.abs(now - target) <= 1, `clicked ${target}, now ${now}`);
+        }
         const fps = await page.evaluate(() => window.lovelylyrics.fps);
         results.push(`info theme ${t}: ~${fps.toFixed(0)} fps in headless software rendering (not meaningful for real screens)`);
     }

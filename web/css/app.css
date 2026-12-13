@@ -304,3 +304,93 @@ body:has(.panel:not([hidden])) .transport { opacity: 0; pointer-events: none; }
 
 .theme-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .theme-chalk { background: #000; }
+
+/* ---- word line (shared by the sheet and Classic) ------------------------------------- */
+
+.wl { font-weight: 700; color: rgba(255, 255, 255, 0.34); line-height: 1.3; overflow-wrap: anywhere; }
+.wl-word, .wl-ch { display: inline-block; transform-origin: 50% 100%; white-space: pre; }
+.wl-past { color: #fff; }
+
+/* ---- Lyric sheet ------------------------------------------------------------------------- */
+
+.theme-sheet {
+    background: #0b0e13;
+    display: grid;
+    grid-template-columns: minmax(240px, 34%) 1fr;
+    gap: clamp(16px, 4vw, 64px);
+    padding: 0 clamp(16px, 5vw, 80px);
+}
+
+.sheet-bg {
+    position: absolute;
+    inset: -80px;
+    width: calc(100% + 160px);
+    height: calc(100% + 160px);
+    object-fit: cover;
+    filter: blur(64px) saturate(0.7) brightness(0.65);
+    opacity: 0.42;
+    pointer-events: none;
+}
+
+.sheet-side { position: relative; align-self: center; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sheet-cover { width: min(100%, 46vh); aspect-ratio: 1; object-fit: cover; border-radius: 14px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45); margin-bottom: 18px; }
+.sheet-cover-blank { display: grid; place-items: center; background: rgba(255, 255, 255, 0.06); font-size: 64px; color: rgba(255, 255, 255, 0.4); }
+.sheet-title { margin: 0; font-size: clamp(20px, 2.4vw, 32px); line-height: 1.15; }
+.sheet-artist { margin: 0; font-size: 16px; opacity: 0.7; }
+.sheet-source { margin: 10px 0 0; font-size: 12px; opacity: 0.45; }
+
+.sheet-main { position: relative; min-width: 0; height: 100vh; }
+
+.sheet-scroller {
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
+    scrollbar-width: none;
+    padding: 22vh 4px 50vh;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18%, #000 78%, transparent 100%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 18%, #000 78%, transparent 100%);
+}
+.sheet-scroller::-webkit-scrollbar { display: none; }
+
+.wl-row {
+    font-size: clamp(22px, 2.6vw, 40px);
+    padding: 8px 10px;
+    margin: 4px -10px;
+    border-radius: 10px;
+    cursor: pointer;
+    transform-origin: left center;
+    transition: opacity 240ms var(--ease), transform 240ms var(--ease), background 120ms;
+    opacity: 0.26;
+    transform: scale(0.94);
+}
+.wl-row:hover { background: rgba(255, 255, 255, 0.07); }
+.wl-row[data-dist="0"] { opacity: 1; transform: none; }
+.wl-row[data-dist="1"] { opacity: 0.6; }
+.wl-row[data-dist="2"] { opacity: 0.4; }
+.wl-row:has(.wl-past) { opacity: 0.34; }
+.wl-row.wl-gap { min-height: 0.8em; }
+.wl-row.wl-gap::before { content: "♪"; opacity: 0.4; font-size: 0.7em; }
+
+.sheet-status { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; gap: 14px; padding: 16px; font-size: 18px; color: rgba(255, 255, 255, 0.7); }
+.sheet-status .pill { justify-self: center; padding: 8px 16px; border-radius: 16px; border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.1); color: #fff; cursor: pointer; }
+
+.sheet-resume {
+    position: absolute;
+    left: 50%;
+    bottom: 150px;
+    transform: translateX(-50%);
+    padding: 8px 16px;
+    border: 0;
+    border-radius: 16px;
+    background: rgba(34, 229, 139, 0.92);
+    color: #091014;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    z-index: 2;
+}
+
+@media (max-width: 760px) {
+    .theme-sheet { grid-template-columns: 1fr; }
+    .sheet-side { display: none; }
+}
