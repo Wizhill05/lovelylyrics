@@ -30,7 +30,9 @@
          border-radius: 12px; padding: 14px 14px 14px 18px; overflow-x: auto; }
   .cmd code { flex: 1; font: 15px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
   .cmd code { user-select: all; -webkit-user-select: all; cursor: text; }
-  .cmd .hint { flex: none; font-size: .8rem; opacity: .6; white-space: nowrap; }
+  .cmd button { flex: none; font: inherit; font-size: .85rem; border: 0; border-radius: 8px; padding: 6px 12px;
+                background: #ffffff1f; color: inherit; cursor: pointer; }
+  .cmd button:hover { background: #ffffff33; }
   .then { margin-top: 18px; }
   .then code, li code { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px;
                         font: .92em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -51,7 +53,7 @@
   </div>
 
   <p class="step" id="where">Open <b>PowerShell</b> and paste:</p>
-  <div class="cmd"><code id="cmd"></code><span class="hint" id="hint">click, then Ctrl+C</span></div>
+  <div class="cmd"><code id="cmd"></code><button id="copy" type="button">Copy</button></div>
 
   <p class="then">When it's done, type <code>lyly</code> and press Enter. Lyrics open in your browser.</p>
   <ul>
@@ -81,12 +83,22 @@
   });
   var ua = navigator.userAgent;
   show(/Mac/.test(ua) && !/iPhone|iPad/.test(ua) ? "mac" : /Linux|X11/.test(ua) && !/Android/.test(ua) ? "linux" : "win");
-  // No Copy button on purpose: pages that write "| iex" commands to the clipboard look like
-  // ClickFix malware to uBlock Origin. Clicking selects the command; the visitor copies it.
-  if (/Mac/.test(ua)) document.getElementById("hint").textContent = "click, then \u2318C";
-  document.getElementById("cmd").addEventListener("click", function () {
-    var r = document.createRange(); r.selectNodeContents(this);
+  var code = document.getElementById("cmd");
+  function selectCmd() {
+    var r = document.createRange(); r.selectNodeContents(code);
     var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+  }
+  code.addEventListener("click", selectCmd);
+  // uBlock Origin may stop this write and show a ClickFix warning; the command
+  // stays selected, so Ctrl+C still works there.
+  document.getElementById("copy").addEventListener("click", function () {
+    var btn = this;
+    selectCmd();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code.textContent).then(function () {
+        btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy"; }, 1500);
+      }, function () {});
+    }
   });
 </script>
 </body>
