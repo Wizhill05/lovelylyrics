@@ -660,15 +660,45 @@ def _remove_service():
             _run_cmd(["schtasks", "/Delete", "/TN", WINDOWS_TASK, "/F"])
 
 
+def _user_data_folders():
+    """The folders holding saved lyrics, timings and settings (data and config may be one)."""
+    seen, out = set(), []
+    for folder in (paths.data_dir(), paths.config_dir()):
+        key = str(folder)
+        if key not in seen and folder.exists():
+            seen.add(key)
+            out.append(folder)
+    return out
+
+
+def _folder_bytes(folder):
+    total = 0
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def _ask(question):
+    try:
+        return input(question).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
 def cmd_uninstall(yes=False, purge=False):
-    if not yes:
-        try:
-            answer = input("Remove lovelylyrics? [y/N] ")
-        except EOFError:
-            answer = ""
-        if answer.strip().lower() not in ("y", "yes"):
-            print("Nothing removed.")
-            return 0
+    if not yes and not _ask("Remove lovelylyrics? [y/N] "):
+        print("Nothing removed.")
+        return 0
+    data_folders = _user_data_folders()
+    if data_folders and not purge and not yes:
+        # Ask now: once lovelylyrics is gone there is no lyly left to run --purge with.
+        size_mb = sum(_folder_bytes(f) for f in data_folders) / (1024 * 1024)
+        where = ", ".join(str(f) for f in data_folders)
+        purge = _ask(f"Also delete your saved lyrics and timings ({size_mb:.1f} MB in {where})? [y/N] ")
     try:
         service_stop()
     except Exception:
@@ -688,22 +718,18 @@ def cmd_uninstall(yes=False, purge=False):
     if _platform() == "darwin":
         ok = _remove_tree(Path.home() / "Library" / "Logs" / "lovelylyrics") and ok
     if purge:
-        seen = set()
-        for folder in (paths.data_dir(), paths.config_dir()):
-            key = str(folder)
-            if key not in seen:
-                seen.add(key)
-                ok = _remove_tree(folder) and ok
+        for folder in data_folders:
+            ok = _remove_tree(folder) and ok
     if not ok:
         print("Some files could not be removed (they may be in use).")
         print("Close lovelylyrics and try again: lyly uninstall --yes")
         return 1
     print("lovelylyrics removed.")
-    if purge:
+    if purge and data_folders:
         print("Your saved lyrics, timings and settings were removed too.")
-    else:
-        print(f"Your saved lyrics and timings are kept in {paths.data_dir()}")
-        print("(remove them too with: lyly uninstall --purge)")
+    elif data_folders:
+        print("Your saved lyrics and timings are kept in " + ", ".join(str(f) for f in data_folders))
+        print("(a reinstall picks them up again; delete that folder if you do not want them)")
     return 0
 
 

@@ -392,7 +392,7 @@ class UninstallTests(unittest.TestCase):
     def test_yes_removes_app_and_command_but_keeps_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             dirs = self._setup(tmp)
-            with mock.patch("builtins.input", return_value="y"):
+            with mock.patch("builtins.input", side_effect=["y", "n"]):
                 rc, out, _ = run_cli(["uninstall"])
             self.assertEqual(rc, 0)
             self.assertFalse(dirs["app"].exists())
@@ -400,6 +400,35 @@ class UninstallTests(unittest.TestCase):
             self.assertTrue(dirs["data"].exists(), "data must be kept without --purge")
             self.assertTrue(dirs["config"].exists())
             self.assertIn("kept in", out)
+
+    def test_uninstall_asks_about_saved_lyrics_with_size_default_keep(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dirs = self._setup(tmp)
+            (dirs["data"] / "lyrics.json").write_bytes(b"x" * (3 * 1024 * 1024))
+            asked = []
+
+            def fake_input(prompt=""):
+                asked.append(prompt)
+                return "y" if len(asked) == 1 else ""   # yes to removing, Enter (the default) to the data
+            with mock.patch("builtins.input", side_effect=fake_input):
+                rc, out, _ = run_cli(["uninstall"])
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(len(asked), 2)
+            self.assertIn("3.0 MB", asked[1])
+            self.assertIn("[y/N]", asked[1])
+            self.assertTrue(dirs["data"].exists())
+            self.assertFalse(dirs["app"].exists())
+            self.assertNotIn("--purge", out)
+
+    def test_uninstall_deletes_saved_lyrics_when_asked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dirs = self._setup(tmp)
+            with mock.patch("builtins.input", side_effect=["y", "y"]):
+                rc, out, _ = run_cli(["uninstall"])
+            self.assertEqual(rc, 0, out)
+            self.assertFalse(dirs["data"].exists())
+            self.assertFalse(dirs["config"].exists())
+            self.assertIn("removed too", out)
 
     def test_purge_removes_data_and_config_too(self):
         with tempfile.TemporaryDirectory() as tmp:
