@@ -1,0 +1,19 @@
+[Unit]
+Description=lovelylyrics helper (live lyrics for the web page, from MPRIS)
+Documentation=https://github.com/Wizhill05/lovelylyrics
+After=dbus.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env python3 @PREFIX@/lovelylyrics-helper
+Restart=on-failure
+RestartSec=3
+# Loopback only, no new privileges, no odd syscalls; works in a user unit without extra setup.
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target
