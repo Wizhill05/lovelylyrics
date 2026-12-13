@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": true,
+  "rewrites": [
+    { "source": "/", "has": [{ "type": "header", "key": "user-agent", "value": "(?i).*powershell.*" }],
+      "destination": "https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1" },
+    { "source": "/", "has": [{ "type": "header", "key": "user-agent", "value": "(?i)^(curl|wget|fetch|libfetch).*" }],
+      "destination": "https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.sh" },
+    { "source": "/ps", "destination": "https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1" },
+    { "source": "/sh", "destination": "https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.sh" },
+    { "source": "/", "destination": "/home" }
+  ],
+  "headers": [
+    { "source": "/(.*)", "headers": [
+      { "key": "Vary", "value": "User-Agent" },
+      { "key": "Cache-Control", "value": "no-store" },
+      { "key": "X-Content-Type-Options", "value": "nosniff" } ] }
+  ]
+}

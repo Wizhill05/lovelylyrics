@@ -15,20 +15,24 @@ Copy-paste one line, wait for "Done!", then play a song.
 **Windows** — open PowerShell and paste:
 
 ```powershell
-irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1 | iex
+irm lyly.aryansingh.space | iex
 ```
 
 **macOS** — open Terminal and paste:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.sh | bash
+curl -fsSL lyly.aryansingh.space | bash
 ```
 
 **Linux** — open a terminal and paste the same line as macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.sh | bash
+curl -fsSL lyly.aryansingh.space | bash
 ```
+
+`lyly.aryansingh.space` hands PowerShell `install.ps1` and curl `install.sh`, straight from this
+repository (see `site/`). The long form works too:
+`irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1 | iex`.
 
 The first install also sets up a small, private copy of Python just for lovelylyrics (about
 30 MB, one time). On Linux your existing Python 3.8+ is used when there is one. When it finishes,

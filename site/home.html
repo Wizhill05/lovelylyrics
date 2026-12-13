@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lovelylyrics</title>
+<meta name="description" content="Live, word-by-word lyrics in your browser for whatever you're playing.">
+<style>
+  :root {
+    --bg: #faf7f2; --ink: #1d1a16; --muted: #6f675d; --card: #fff; --line: #e7e0d5;
+    --accent: #d6336c; --code: #1d1a16; --codeink: #f6f1ea;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14120f; --ink: #f3eee7; --muted: #a39a8e; --card: #1d1a16; --line: #2e2a24;
+            --accent: #ff6b9a; --code: #0c0b09; --codeink: #f6f1ea; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 17px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 72px 20px 48px; }
+  h1 { font-size: clamp(2.2rem, 7vw, 3.2rem); line-height: 1.05; margin: 0 0 12px; letter-spacing: -0.03em; }
+  h1 span { color: var(--accent); }
+  .lede { color: var(--muted); margin: 0 0 40px; font-size: 1.1rem; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+  .tabs button { font: inherit; font-size: .95rem; border: 1px solid var(--line); background: var(--card);
+                 color: var(--ink); padding: 6px 14px; border-radius: 999px; cursor: pointer; }
+  .tabs button[aria-selected="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .step { color: var(--muted); font-size: .95rem; margin: 18px 0 8px; }
+  .cmd { display: flex; align-items: center; gap: 10px; background: var(--code); color: var(--codeink);
+         border-radius: 12px; padding: 14px 14px 14px 18px; overflow-x: auto; }
+  .cmd code { flex: 1; font: 15px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: nowrap; }
+  .cmd button { flex: none; font: inherit; font-size: .85rem; border: 0; border-radius: 8px; padding: 6px 12px;
+                background: #ffffff1f; color: inherit; cursor: pointer; }
+  .cmd button:hover { background: #ffffff33; }
+  .then { margin-top: 18px; }
+  .then code, li code { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px;
+                        font: .92em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  ul { padding-left: 20px; color: var(--muted); }
+  footer { margin-top: 56px; color: var(--muted); font-size: .9rem; }
+  a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>lovely<span>lyrics</span></h1>
+  <p class="lede">Live, word-by-word lyrics in your browser for whatever you're playing.</p>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" data-os="win" aria-selected="true">Windows</button>
+    <button role="tab" data-os="mac" aria-selected="false">Mac</button>
+    <button role="tab" data-os="linux" aria-selected="false">Linux</button>
+  </div>
+
+  <p class="step" id="where">Open <b>PowerShell</b> and paste:</p>
+  <div class="cmd"><code id="cmd"></code><button id="copy" type="button">Copy</button></div>
+
+  <p class="then">When it's done, type <code>lyly</code> and press Enter. Lyrics open in your browser.</p>
+  <ul>
+    <li>No admin rights needed; nothing else to install first.</li>
+    <li>It keeps running quietly in the background and starts when you log in.</li>
+    <li><code>lyly help</code> lists the other commands; <code>lyly uninstall</code> removes it.</li>
+  </ul>
+
+  <footer>Free and open source (GPL-3.0) · <a href="https://github.com/Wizhill05/lovelylyrics">source on GitHub</a></footer>
+</main>
+<script>
+  var host = location.host || "lyly.vercel.app";
+  var cmds = {
+    win:   { where: "Open <b>PowerShell</b> and paste:", text: "irm " + host + " | iex" },
+    mac:   { where: "Open <b>Terminal</b> and paste:",   text: "curl -fsSL " + host + " | bash" },
+    linux: { where: "Open a <b>terminal</b> and paste:", text: "curl -fsSL " + host + " | bash" }
+  };
+  function show(os) {
+    document.querySelectorAll(".tabs button").forEach(function (b) {
+      b.setAttribute("aria-selected", String(b.dataset.os === os));
+    });
+    document.getElementById("where").innerHTML = cmds[os].where;
+    document.getElementById("cmd").textContent = cmds[os].text;
+  }
+  document.querySelectorAll(".tabs button").forEach(function (b) {
+    b.addEventListener("click", function () { show(b.dataset.os); });
+  });
+  var ua = navigator.userAgent;
+  show(/Mac/.test(ua) && !/iPhone|iPad/.test(ua) ? "mac" : /Linux|X11/.test(ua) && !/Android/.test(ua) ? "linux" : "win");
+  document.getElementById("copy").addEventListener("click", function () {
+    var btn = this;
+    navigator.clipboard.writeText(document.getElementById("cmd").textContent).then(function () {
+      btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy"; }, 1500);
+    });
+  });
+</script>
+</body>
+</html>
