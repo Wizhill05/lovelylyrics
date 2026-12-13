@@ -1,0 +1,7 @@
+#!/bin/sh
+# lovelylyrics command. The installer copies this to ~/.local/bin/lyl and
+# replaces @APP_DIR@ with the real app folder; LYL_APP_DIR overrides it.
+APP_DIR="${LYL_APP_DIR:-@APP_DIR@}"
+PYTHONPATH="$APP_DIR/helper${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH
+exec "$APP_DIR/python" -m lovelylyrics.cli "$@"

@@ -1,0 +1,69 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  bridges:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            platform: linux/amd64
+          - arch: aarch64
+            platform: linux/arm64
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up QEMU (for aarch64)
+        uses: docker/setup-qemu-action@v3
+      - name: Build the Linux bridge (${{ matrix.arch }}, old glibc)
+        run: |
+          docker run --rm --platform "${{ matrix.platform }}" \
+            -v "$PWD:/work" -w /work \
+            debian:bullseye bash -euc '
+              if [ -f /etc/apt/sources.list ]; then
+                sed -i "s|deb.debian.org|archive.debian.org|g; s|security.debian.org|archive.debian.org|g" /etc/apt/sources.list || true
+              fi
+              apt-get -o Acquire::Check-Valid-Until=false update
+              apt-get install -y gcc pkg-config libsystemd-dev
+              mkdir -p build
+              gcc -O2 -Wall -Wextra -s bridge/lyric-bridge.c \
+                -o "build/lyricBridge-linux-${{ matrix.arch }}" \
+                $(pkg-config --cflags --libs libsystemd)
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bridge-${{ matrix.arch }}
+          path: build/lyricBridge-linux-${{ matrix.arch }}
+          if-no-files-found: error
+
+  release:
+    needs: bridges
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bridge-*
+          path: build
+          merge-multiple: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Make the archives (VERSION = the tag)
+        run: python3 tools/make_archive.py --version "${{ github.ref_name }}"
+      - name: Attach archives to the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/lovelylyrics.tar.gz
+            dist/lovelylyrics.zip
