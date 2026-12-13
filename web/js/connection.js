@@ -1,17 +1,11 @@
 // The WebSocket to the desktop helper.
 //
-// Served by the helper (http://127.0.0.1:<port>/): connect to the same address right away.
-// Served from anywhere else: connect to http://127.0.0.1:<helperPort> only after a click, because
-// Chrome asks the user before a public page may reach this computer (Local Network Access).
-
-export function servedByHelper() {
-    return location.protocol === "http:" && (location.hostname === "127.0.0.1" || location.hostname === "localhost");
-}
+// The page is only ever served by the helper itself, so it always connects to
+// its own origin (location.origin) right away.
 
 export class Connection {
-    constructor(backend, settings) {
+    constructor(backend) {
         this.backend = backend;
-        this.settings = settings;
         this.ws = null;
         this.retries = 0;
         this.timer = 0;
@@ -21,7 +15,7 @@ export class Connection {
     }
 
     get base() {
-        return servedByHelper() ? location.origin : `http://127.0.0.1:${this.settings.get("helperPort")}`;
+        return location.origin;
     }
 
     // Cover paths from the helper are relative to it.

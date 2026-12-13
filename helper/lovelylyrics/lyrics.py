@@ -3,10 +3,27 @@
 Runs a lookup in a worker thread and reports each answer through a callback. All input comes from
 the MPRIS metadata the bridge reported and from the helper's own settings, never from a web page.
 """
-import os
 import sys
 import threading
+import types
 from pathlib import Path
+
+from . import paths
+
+if sys.platform.startswith("win"):
+    # The vendored store does `import fcntl` (Unix only) and uses it just to
+    # flock its files while writing. Give it a no-op stand-in on Windows,
+    # where the helper is the only writer of its own lyrics/offsets anyway.
+    try:
+        import fcntl  # noqa: F401
+    except ImportError:
+        stub = types.ModuleType("fcntl")
+        stub.LOCK_EX = 2
+        stub.LOCK_UN = 8
+        stub.LOCK_SH = 1
+        stub.LOCK_NB = 4
+        stub.flock = lambda fd, op: None
+        sys.modules.setdefault("fcntl", stub)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "vendor"))
 import lyricsStore as store  # noqa: E402
@@ -15,31 +32,24 @@ import lyricsFetch as fetch  # noqa: E402
 fetch.USER_AGENT = "lovelylyrics/0.1 (+https://github.com/Wizhill05/ilovelyrics)"
 OFFSET_LIMIT_MS = store.OFFSET_LIMIT_MS
 
-
-def data_home() -> Path:
-    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "lovelylyrics"
-
-
-def cache_home() -> Path:
-    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lovelylyrics"
-
-
-DEFAULT_LYRICS_DIR = str(data_home() / "lyrics")
-DEFAULT_OFFSETS_FILE = str(data_home() / "offsets.json")
+# Import-time defaults for the vendored store; paths.* are read again at use
+# time below, so LYL_* overrides set before a run are honoured throughout.
+DEFAULT_LYRICS_DIR = str(paths.data_dir() / "lyrics")
+DEFAULT_OFFSETS_FILE = str(paths.data_dir() / "offsets.json")
 
 # The store keeps its defaults in module constants; point them at lovelylyrics' own folders.
 store.DEFAULT_DIR = DEFAULT_LYRICS_DIR
 store.OFFSETS_FILE = DEFAULT_OFFSETS_FILE
-fetch.cache_store_dir = lambda: str(cache_home() / "lyrics")
+fetch.cache_store_dir = lambda: str(paths.cache_dir() / "lyrics")
 
 
 class Lyrics:
     def __init__(self, save_dir: str, offsets_file: str):
         """save_dir "" means: do not keep lyrics (a cache folder is used instead)."""
         self.save_dir = save_dir
-        self.offsets_file = offsets_file or DEFAULT_OFFSETS_FILE
+        self.offsets_file = offsets_file or str(paths.data_dir() / "offsets.json")
         # Our own folders hold the user's lyrics and timings: private from the start.
-        for d in (data_home(), cache_home(), cache_home() / "lyrics",
+        for d in (paths.data_dir(), paths.cache_dir(), paths.cache_dir() / "lyrics",
                   Path(save_dir) if save_dir else None, Path(self.offsets_file).parent):
             if d is None:
                 continue
@@ -47,7 +57,7 @@ class Lyrics:
                 d.mkdir(parents=True, exist_ok=True, mode=0o700)
             except OSError:
                 pass
-        self.health = fetch.Health(cache_home() / "providers.json")
+        self.health = fetch.Health(paths.cache_dir() / "providers.json")
         self._job = None
 
     @staticmethod
