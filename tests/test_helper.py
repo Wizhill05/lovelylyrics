@@ -354,8 +354,7 @@ class HelperProcess:
              "--bridge", bridge,
              "--web-dir", str(self.web),
              "--lyrics-dir", str(self.lyrics_dir),
-             "--offsets-file", str(self.offsets_file),
-             "--allow-origin", "https://lyrics.example"],
+             "--offsets-file", str(self.offsets_file)],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE, text=True)
         threading.Thread(target=self._read_log, daemon=True).start()
@@ -443,7 +442,8 @@ class SecurityTests(unittest.TestCase):
     # 1. Origin allow-list on /ws ------------------------------------------------
     def test_ws_refused_origins(self):
         bad = [None, "https://evil.example", "null", f"http://127.0.0.1:{free_port()}",
-               "http://localhost:1", "", "http://evil.example", "http://lyrics.example"]
+               "http://localhost:1", "", "http://evil.example", "http://lyrics.example",
+               "https://lyrics.example", f"http://[::1]:{self.port}"]
         for origin in bad:
             with self.subTest(origin=origin):
                 status, _, body, raw = raw_request(
@@ -453,8 +453,7 @@ class SecurityTests(unittest.TestCase):
                 self.assertNotIn(b"tick", body)
 
     def test_ws_accepted_origins(self):
-        for origin in [self.helper.origin, f"http://localhost:{self.port}",
-                       "https://lyrics.example"]:
+        for origin in [self.helper.origin, f"http://localhost:{self.port}"]:
             with self.subTest(origin=origin):
                 client = WSClient(self.port, origin=origin)
                 try:
@@ -464,13 +463,13 @@ class SecurityTests(unittest.TestCase):
                 finally:
                     client.close()
 
-    def test_http_public_origin_refused_at_startup(self):
-        # http://loopback is fine (see accepted origins above), http://public is not
-        # a valid allowed_origins entry at all.
+    def test_allow_origin_option_removed(self):
+        # There is no hosted copy and no configurable origin list any more:
+        # --allow-origin is not a helper option.
         rc, err = self.run_helper_expect_failure(
-            free_port(), extra_args=("--allow-origin", "http://evil.example"))
+            free_port(), extra_args=("--allow-origin", "https://lyrics.example"))
         self.assertNotEqual(rc, 0)
-        self.assertIn("not an origin", err)
+        self.assertIn("--allow-origin", err)
 
     # 1b. IPv6 loopback ---------------------------------------------------------------
     @unittest.skipUnless(ipv6_loopback_available(), "no IPv6 loopback on this machine")
@@ -584,15 +583,18 @@ class SecurityTests(unittest.TestCase):
         self.assertIn("default-src 'self'", headers.get("content-security-policy", ""))
         self.assertEqual(headers.get("x-frame-options"), "DENY")
         self.assertEqual(headers.get("x-content-type-options"), "nosniff")
+        self.assertTrue(headers.get("x-lovelylyrics"), "missing X-Lovelylyrics version header")
 
         status, headers, _ = self.helper.get("/index.html")
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("x-frame-options"), "DENY")
         self.assertEqual(headers.get("x-content-type-options"), "nosniff")
+        self.assertTrue(headers.get("x-lovelylyrics"))
 
         status, headers, _ = self.helper.get("/no-such-file.txt")
         self.assertEqual(status, 404)
         self.assertEqual(headers.get("x-content-type-options"), "nosniff")
+        self.assertTrue(headers.get("x-lovelylyrics"))
 
     # 6. Oversized / unmasked / junk page messages -----------------------------------
     def test_oversized_page_message_closes_connection(self):

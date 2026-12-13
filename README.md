@@ -77,15 +77,12 @@ Optional: `~/.config/lovelylyrics/config.json`
   "port": 47523,
   "players": "spotify,vlc",
   "save_lyrics": true,
-  "lyrics_dir": "~/.local/share/lovelylyrics/lyrics",
-  "allowed_origins": []
+  "lyrics_dir": "~/.local/share/lovelylyrics/lyrics"
 }
 ```
 
 - `players`: preferred players, in order, used when several are playing.
 - `save_lyrics`: keep found lyrics as `.lrc` files for offline use. When off, they go to a cache.
-- `allowed_origins`: other web sites that may use the helper, e.g. a copy of the web app hosted
-  on HTTPS. Empty by default: only the page the helper serves itself can use it. See SECURITY.md.
 
 Restart after changes: `systemctl --user restart lovelylyrics`.
 
@@ -114,11 +111,9 @@ Restart after changes: `systemctl --user restart lovelylyrics`.
   packages to install, like the fetcher.
 - **The helper fetches lyrics, not the page.** Several sources do not allow other sites (CORS),
   and it keeps the lyric store and timing fixes on disk where ilovelyrics keeps them.
-- **The helper serves the page itself** on `http://127.0.0.1:<port>/`. That works in every
-  browser, needs no hosting, and the page and the helper always match. A hosted HTTPS copy can
-  connect too (it shows a "Connect" button, because Chrome asks the user before a public page may
-  reach this computer), but only if you add its origin to `allowed_origins`. Firefox and Safari
-  behaviour for that case has **not been tested**.
+- **The helper serves the page itself** on `http://127.0.0.1:<port>/`, and there is no hosted
+  copy: that works in every browser, needs no hosting, and the page and the helper always match.
+  Only the page the helper serves itself can use it (see SECURITY.md).
 - **One port, one process.** The bridge talks to the helper over the same loopback port on a
   path with a random key; other users' connections are refused (see SECURITY.md).
 - **No build step for the web app**: ES modules served as they are. Themes load on first use.
