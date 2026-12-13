@@ -80,16 +80,16 @@ class OverrideTests(EnvCase):
             with self.subTest(platform=platform):
                 patches = [mock.patch.dict(os.environ, {
                     "HOME": "/home/tester",
-                    "LYL_APP_DIR": "/lyl/app", "LYL_DATA_DIR": "/lyl/data",
-                    "LYL_CACHE_DIR": "/lyl/cache", "LYL_CONFIG_DIR": "/lyl/config",
+                    "LYL_APP_DIR": "/lyly/app", "LYL_DATA_DIR": "/lyly/data",
+                    "LYL_CACHE_DIR": "/lyly/cache", "LYL_CONFIG_DIR": "/lyly/config",
                 }, clear=True), mock.patch.object(sys, "platform", platform)]
                 for p in patches:
                     p.start()
                 try:
-                    self.assertEqual(paths.app_dir(), Path("/lyl/app"))
-                    self.assertEqual(paths.data_dir(), Path("/lyl/data"))
-                    self.assertEqual(paths.cache_dir(), Path("/lyl/cache"))
-                    self.assertEqual(paths.config_dir(), Path("/lyl/config"))
+                    self.assertEqual(paths.app_dir(), Path("/lyly/app"))
+                    self.assertEqual(paths.data_dir(), Path("/lyly/data"))
+                    self.assertEqual(paths.cache_dir(), Path("/lyly/cache"))
+                    self.assertEqual(paths.config_dir(), Path("/lyly/config"))
                 finally:
                     for p in patches:
                         p.stop()

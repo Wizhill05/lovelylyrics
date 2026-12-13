@@ -1,4 +1,4 @@
-"""The `lyl` CLI (helper/lovelylyrics/cli.py): arguments, open, status, service
+"""The `lyly` CLI (helper/lovelylyrics/cli.py): arguments, open, status, service
 control per OS (mocked), logs, update, uninstall.
 
 Run:  python3 -m unittest tests/test_cli.py -v
@@ -65,7 +65,7 @@ class OpenTests(unittest.TestCase):
             rc, out, err = run_cli([])
         self.assertEqual(rc, 1)
         self.assertIn("did not start", out)
-        self.assertIn("lyl logs", out)
+        self.assertIn("lyly logs", out)
         self.assertNotIn("Traceback", out + err)
         opener.assert_not_called()
 
@@ -132,7 +132,7 @@ class StatusAndServiceCmdTests(unittest.TestCase):
         with mock.patch.object(cli, "service_start", return_value=False):
             rc, out, err = run_cli(["start"])
         self.assertEqual(rc, 1)
-        self.assertIn("lyl logs", out)
+        self.assertIn("lyly logs", out)
         self.assertNotIn("Traceback", out + err)
 
 
@@ -179,7 +179,7 @@ class UpdateTests(unittest.TestCase):
         with mock.patch.object(cli, "_run_update_installer", return_value=7):
             rc, out, _ = run_cli(["update"])
         self.assertEqual(rc, 1)
-        self.assertIn("lyl update", out)
+        self.assertIn("lyly update", out)
 
     def test_posix_installer_command(self):
         seen = {}
@@ -304,7 +304,7 @@ class UninstallTests(unittest.TestCase):
         for d in dirs.values():
             d.mkdir(parents=True)
             (d / "keep.txt").write_text("x\n", encoding="utf-8")
-        (dirs["bin"] / "lyl").write_text("#!/bin/sh\n", encoding="utf-8")
+        (dirs["bin"] / "lyly").write_text("#!/bin/sh\n", encoding="utf-8")
         patches = [
             mock.patch.object(sys, "platform", "linux"),
             mock.patch.object(paths, "app_dir", return_value=dirs["app"]),
@@ -344,7 +344,7 @@ class UninstallTests(unittest.TestCase):
                 rc, out, _ = run_cli(["uninstall"])
             self.assertEqual(rc, 0)
             self.assertFalse(dirs["app"].exists())
-            self.assertFalse((dirs["bin"] / "lyl").exists())
+            self.assertFalse((dirs["bin"] / "lyly").exists())
             self.assertTrue(dirs["data"].exists(), "data must be kept without --purge")
             self.assertTrue(dirs["config"].exists())
             self.assertIn("kept in", out)
@@ -355,8 +355,8 @@ class UninstallTests(unittest.TestCase):
             rc, out, _ = run_cli(["uninstall", "--yes", "--purge"])
             self.assertEqual(rc, 0)
             for name, d in dirs.items():
-                if name == "bin":  # ~/.local/bin itself stays; only lyl/LYL go
-                    self.assertFalse((d / "lyl").exists())
+                if name == "bin":  # ~/.local/bin itself stays; only lyly/LYLY go
+                    self.assertFalse((d / "lyly").exists())
                 else:
                     self.assertFalse(d.exists(), d)
 

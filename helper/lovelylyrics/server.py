@@ -316,7 +316,7 @@ def _windows_same_user(peer_ip: str, peer_port: int, our_port: int) -> bool:
         kernel32 = ctypes.windll.kernel32
         advapi32 = ctypes.windll.advapi32
         AF_INET, AF_INET6 = 2, 23
-        TCP_TABLE_OWNER_PID_CONNECTIONS = 3
+        TCP_TABLE_OWNER_PID_CONNECTIONS = 4  # TCP_TABLE_CLASS: 3 would be listeners only
         ERROR_INSUFFICIENT_BUFFER = 122
 
         def tcp_table():
@@ -354,9 +354,9 @@ def _windows_same_user(peer_ip: str, peer_port: int, our_port: int) -> bool:
             _fields_ = [("User", SID_AND_ATTRIBUTES)]
 
         def sid_bytes(sid_ptr):
-            kernel32.GetLengthSid.argtypes = [ctypes.c_void_p]
-            kernel32.GetLengthSid.restype = wintypes.DWORD
-            n = kernel32.GetLengthSid(sid_ptr)
+            advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
+            advapi32.GetLengthSid.restype = wintypes.DWORD
+            n = advapi32.GetLengthSid(sid_ptr)
             if not n:
                 return None
             return ctypes.string_at(sid_ptr, n)
@@ -382,9 +382,10 @@ def _windows_same_user(peer_ip: str, peer_port: int, our_port: int) -> bool:
         def process_sid(pid_value):
             kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
             kernel32.OpenProcess.restype = wintypes.HANDLE
-            kernel32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+            # OpenProcessToken, GetLengthSid and GetTokenInformation live in advapi32.
+            advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
                                                   ctypes.POINTER(wintypes.HANDLE)]
-            kernel32.OpenProcessToken.restype = wintypes.BOOL
+            advapi32.OpenProcessToken.restype = wintypes.BOOL
             kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
             kernel32.CloseHandle.restype = wintypes.BOOL
             proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_value)
@@ -392,7 +393,7 @@ def _windows_same_user(peer_ip: str, peer_port: int, our_port: int) -> bool:
                 return None
             try:
                 token = wintypes.HANDLE(0)
-                if not kernel32.OpenProcessToken(proc, TOKEN_QUERY, ctypes.byref(token)):
+                if not advapi32.OpenProcessToken(proc, TOKEN_QUERY, ctypes.byref(token)):
                     return None
                 try:
                     return token_sid(token)
@@ -405,12 +406,9 @@ def _windows_same_user(peer_ip: str, peer_port: int, our_port: int) -> bool:
         theirs = process_sid(pid)
         if not ours or not theirs:
             return False
-        kernel32.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        kernel32.EqualSid.restype = wintypes.BOOL
-        ours_buf = ctypes.create_string_buffer(ours, len(ours))
-        theirs_buf = ctypes.create_string_buffer(theirs, len(theirs))
-        return bool(kernel32.EqualSid(ctypes.addressof(ours_buf), ctypes.addressof(theirs_buf)))
-    except Exception:
+        return ours == theirs  # a SID's bytes identify the account exactly
+    except Exception as exc:
+        log.warning("same-user check failed on Windows (%s: %s); refusing", type(exc).__name__, exc)
         return False
 
 

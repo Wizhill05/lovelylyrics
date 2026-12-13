@@ -32,10 +32,10 @@ curl -fsSL https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install
 
 The first install also sets up a small, private copy of Python just for lovelylyrics (about
 30 MB, one time). On Linux your existing Python 3.8+ is used when there is one. When it finishes,
-open a **new** terminal/PowerShell window if `lyl` is not found, and type:
+open a **new** terminal/PowerShell window if `lyly` is not found, and type:
 
 ```sh
-lyl
+lyly
 ```
 
 That opens the lyrics page in your browser. The helper keeps running in the background and starts
@@ -46,26 +46,26 @@ pieces are already installed, and otherwise stops with the exact package command
 systemd-devel` on Fedora, `sudo pacman -S --needed gcc pkgconf systemd-libs` on Arch, and
 `sudo zypper install gcc pkgconf systemd-devel` on openSUSE). Run the install line again after that.
 
-### The `lyl` command
+### The `lyly` command
 
 | Command | Does |
 | --- | --- |
-| `lyl` or `lyl open` | Open the lyrics page (starts the helper first if needed) |
-| `lyl status` | Is it running? Which version and port? |
-| `lyl start` / `lyl stop` / `lyl restart` | Start, stop or restart the background helper |
-| `lyl logs` | Show the last log lines (`lyl logs -f` to follow) |
-| `lyl update` | Download and install the newest version |
-| `lyl version` | Print the installed version |
-| `lyl help` | Show all commands |
+| `lyly` or `lyly open` | Open the lyrics page (starts the helper first if needed) |
+| `lyly status` | Is it running? Which version and port? |
+| `lyly start` / `lyly stop` / `lyly restart` | Start, stop or restart the background helper |
+| `lyly logs` | Show the last log lines (`lyly logs -f` to follow) |
+| `lyly update` | Download and install the newest version |
+| `lyly version` | Print the installed version |
+| `lyly help` | Show all commands |
 
 ### Remove it
 
 ```sh
-lyl uninstall
+lyly uninstall
 ```
 
-Your saved lyrics and timing fixes are kept. Add `--purge` (`lyl uninstall --purge`) to delete
-those too. If the `lyl` command itself is already gone, run `./install.sh --uninstall` (Linux/macOS)
+Your saved lyrics and timing fixes are kept. Add `--purge` (`lyly uninstall --purge`) to delete
+those too. If the `lyly` command itself is already gone, run `./install.sh --uninstall` (Linux/macOS)
 or `.\install.ps1 -Uninstall` (Windows) from a checkout.
 
 For developers: `git clone https://github.com/Wizhill05/lovelylyrics.git && cd lovelylyrics &&

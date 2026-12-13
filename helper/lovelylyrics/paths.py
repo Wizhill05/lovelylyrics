@@ -12,7 +12,7 @@ One place computes every path (see docs/CROSS_PLATFORM.md):
     config        $XDG_CONFIG_HOME/lovelylyrics the data folder                       the data folder
     log file      cache/helper.log              ~/Library/Logs/lovelylyrics/          cache\\helper.log
                                                 helper.log
-    lyl command   ~/.local/bin                  ~/.local/bin                          %LOCALAPPDATA%\\lovelylyrics\\bin
+    lyly command   ~/.local/bin                  ~/.local/bin                          %LOCALAPPDATA%\\lovelylyrics\\bin
     ============  ============================  ====================================  ==========================
 
 ~/Library/Application Support/lovelylyrics is the macOS *data* folder; the app
@@ -113,7 +113,7 @@ def log_file() -> Path:
 
 
 def bin_dir() -> Path:
-    """Where the `lyl` command is installed."""
+    """Where the `lyly` command is installed."""
     plat = _platform()
     if plat == "win32":
         base = os.environ.get("LOCALAPPDATA")

@@ -42,11 +42,11 @@ jobs:
         env:
           LYL_SOURCE: ${{ github.workspace }}
         run: ./install.sh
-      - name: lyl status reports running
+      - name: lyly status reports running
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           hash -r || true
-          lyl status
+          lyly status
       - name: Helper answers with the X-Lovelylyrics header
         run: |
           curl -fsS -D - -o /dev/null "http://127.0.0.1:47523/" | tee /tmp/headers.txt
@@ -103,26 +103,26 @@ jobs:
           assert b'"hello"' in payload or b"hello" in payload, payload
           print("hello received:", payload[:120])
           PY
-      - name: lyl stop and start
+      - name: lyly stop and start
         run: |
           export PATH="$HOME/.local/bin:$PATH"
           hash -r || true
-          lyl stop
-          if lyl status; then
-            echo "lyl status should fail after lyl stop"
+          lyly stop
+          if lyly status; then
+            echo "lyly status should fail after lyly stop"
             exit 1
           fi
-          lyl start
-          lyl status
+          lyly start
+          lyly status
           curl -fsS -o /dev/null "http://127.0.0.1:47523/"
-      - name: lyl uninstall
+      - name: lyly uninstall
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          lyl uninstall
+          lyly uninstall
           hash -r || true
           test ! -e "$HOME/Library/Application Support/lovelylyrics/app"
-          if command -v lyl >/dev/null 2>&1; then
-            echo "lyl should be gone after uninstall"
+          if command -v lyly >/dev/null 2>&1; then
+            echo "lyly should be gone after uninstall"
             exit 1
           fi
 
@@ -155,8 +155,8 @@ jobs:
           Set-ExecutionPolicy -Scope Process Bypass -Force
           $env:LYL_DEBUG = '1'
           .\install.ps1
-          lyl status
-          if ($LASTEXITCODE -ne 0) { throw "lyl status should report running" }
+          lyly status
+          if ($LASTEXITCODE -ne 0) { throw "lyly status should report running" }
           $resp = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:47523/" -TimeoutSec 10
           if ($resp.StatusCode -ne 200) { throw "GET / was not 200" }
           $header = $null
@@ -218,26 +218,26 @@ jobs:
           '@
           $wsScript | python -
           if ($LASTEXITCODE -ne 0) { throw "websocket hello check failed" }
-      - name: lyl stop and start
+      - name: lyly stop and start
         shell: pwsh
         run: |
-          $lyl = Join-Path $env:LOCALAPPDATA "lovelylyrics\bin\lyl.cmd"
+          $lyl = Join-Path $env:LOCALAPPDATA "lovelylyrics\bin\lyly.cmd"
           & $lyl stop
-          if ($LASTEXITCODE -ne 0) { throw "lyl stop failed" }
+          if ($LASTEXITCODE -ne 0) { throw "lyly stop failed" }
           & $lyl status
-          if ($LASTEXITCODE -ne 3) { throw "lyl status should exit 3 after stop (got $LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 3) { throw "lyly status should exit 3 after stop (got $LASTEXITCODE)" }
           & $lyl start
-          if ($LASTEXITCODE -ne 0) { throw "lyl start failed" }
+          if ($LASTEXITCODE -ne 0) { throw "lyly start failed" }
           & $lyl status
-          if ($LASTEXITCODE -ne 0) { throw "lyl status should report running after start" }
+          if ($LASTEXITCODE -ne 0) { throw "lyly status should report running after start" }
           $resp = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:47523/" -TimeoutSec 10
           if ($resp.StatusCode -ne 200) { throw "GET / was not 200 after restart" }
-      - name: lyl uninstall
+      - name: lyly uninstall
         shell: pwsh
         run: |
-          $lyl = Join-Path $env:LOCALAPPDATA "lovelylyrics\bin\lyl.cmd"
+          $lyl = Join-Path $env:LOCALAPPDATA "lovelylyrics\bin\lyly.cmd"
           & $lyl uninstall
-          if ($LASTEXITCODE -ne 0) { throw "lyl uninstall failed" }
+          if ($LASTEXITCODE -ne 0) { throw "lyly uninstall failed" }
           $appDir = Join-Path $env:LOCALAPPDATA "lovelylyrics\app"
           if (Test-Path -LiteralPath $appDir) { throw "app folder should be gone after uninstall" }
           $task = Get-ScheduledTask -TaskName "lovelylyrics" -ErrorAction SilentlyContinue

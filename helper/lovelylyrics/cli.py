@@ -1,6 +1,6 @@
-"""The `lyl` command: open, status, start/stop/restart, logs, update, uninstall.
+"""The `lyly` command: open, status, start/stop/restart, logs, update, uninstall.
 
-Usage: python -m lovelylyrics.cli [command]   (the installed `lyl` wrapper runs exactly this)
+Usage: python -m lovelylyrics.cli [command]   (the installed `lyly` wrapper runs exactly this)
 
 Friendly and short on purpose: these commands are for people who just want
 their lyrics, not for debugging sessions. Errors say what to try next and
@@ -445,10 +445,10 @@ def cmd_open():
     if probe_helper(port) is None:
         print("lovelylyrics is not running. Starting it…")
         if not service_start():
-            print("Could not start lovelylyrics. Try: lyl logs  (then: lyl help)")
+            print("Could not start lovelylyrics. Try: lyly logs  (then: lyly help)")
             return 1
         if wait_for_helper(port, timeout=10.0) is None:
-            print("lovelylyrics did not start. Try: lyl logs  (then: lyl help)")
+            print("lovelylyrics did not start. Try: lyly logs  (then: lyly help)")
             return 1
     print(url)
     if not _open_browser(url):
@@ -474,7 +474,7 @@ def cmd_start():
     if service_start():
         print("lovelylyrics started.")
         return 0
-    print("Could not start lovelylyrics. Try: lyl logs  (then: lyl help)")
+    print("Could not start lovelylyrics. Try: lyly logs  (then: lyly help)")
     return 1
 
 
@@ -482,7 +482,7 @@ def cmd_stop():
     if service_stop():
         print("lovelylyrics stopped.")
         return 0
-    print("lovelylyrics is not running, or could not be stopped. Try: lyl status")
+    print("lovelylyrics is not running, or could not be stopped. Try: lyly status")
     return 1
 
 
@@ -490,7 +490,7 @@ def cmd_restart():
     if service_restart():
         print("lovelylyrics restarted.")
         return 0
-    print("Could not restart lovelylyrics. Try: lyl logs  (then: lyl help)")
+    print("Could not restart lovelylyrics. Try: lyly logs  (then: lyly help)")
     return 1
 
 
@@ -498,7 +498,7 @@ def _print_log_file(follow=False):
     path = paths.log_file()
     if not path.is_file():
         print(f"No log file yet ({path}).")
-        print("If lovelylyrics has never run, start it with: lyl start")
+        print("If lovelylyrics has never run, start it with: lyly start")
         return 1
     try:
         with open(str(path), encoding="utf-8", errors="replace") as f:
@@ -558,7 +558,7 @@ def cmd_update():
     print("Updating lovelylyrics…")
     rc = _run_update_installer()
     if rc:
-        print("The update did not finish. Check your connection and try again: lyl update")
+        print("The update did not finish. Check your connection and try again: lyly update")
         return 1
     return 0
 
@@ -620,7 +620,7 @@ def cmd_uninstall(yes=False, purge=False):
     _remove_service()
     ok = True
     bindir = paths.bin_dir()
-    names = ["lyl.cmd"] if _platform() == "win32" else ["lyl", "LYL"]
+    names = ["lyly.cmd"] if _platform() == "win32" else ["lyly", "LYLY"]
     for name in names:
         ok = _remove(bindir / name) and ok
     ok = _remove_tree(paths.app_dir()) and ok
@@ -636,14 +636,14 @@ def cmd_uninstall(yes=False, purge=False):
                 ok = _remove_tree(folder) and ok
     if not ok:
         print("Some files could not be removed (they may be in use).")
-        print("Close lovelylyrics and try again: lyl uninstall --yes")
+        print("Close lovelylyrics and try again: lyly uninstall --yes")
         return 1
     print("lovelylyrics removed.")
     if purge:
         print("Your saved lyrics, timings and settings were removed too.")
     else:
         print(f"Your saved lyrics and timings are kept in {paths.data_dir()}")
-        print("(remove them too with: lyl uninstall --purge)")
+        print("(remove them too with: lyly uninstall --purge)")
     return 0
 
 
@@ -656,9 +656,9 @@ def cmd_version():
 
 def build_parser():
     ap = argparse.ArgumentParser(
-        prog="lyl",
+        prog="lyly",
         description="lovelylyrics: live lyrics in your browser for what is playing.",
-        epilog="With no command, lyl opens lovelylyrics in your browser.")
+        epilog="With no command, lyly opens lovelylyrics in your browser.")
     ap.add_argument("--version", "-V", action="store_true", help="print the version")
     sub = ap.add_subparsers(dest="command", metavar="command")
     sub.add_parser("open", help="open lovelylyrics in your browser (the default)")
@@ -716,7 +716,7 @@ def main(argv=None):
     except BrokenPipeError:
         return 0
     except Exception as exc:  # friendly, never a traceback
-        print(f"Sorry, that did not work ({exc}). Try: lyl help", file=sys.stderr)
+        print(f"Sorry, that did not work ({exc}). Try: lyly help", file=sys.stderr)
         return 1
     parser.print_help()
     return 0

@@ -20,7 +20,7 @@ log = logging.getLogger("lovelylyrics")
 class MediaSource:
     """Base class for the in-process media sources (Windows, macOS)."""
 
-    name = "windows"  # shown by `lyl status`
+    name = "windows"  # shown by `lyly status`
 
     def __init__(self, emit, players: str = ""):
         self.emit = emit
@@ -71,7 +71,7 @@ def _platform_key(platform=None):
 
 
 def media_source_name(platform=None) -> str:
-    """Which media source this OS uses, for `lyl status`."""
+    """Which media source this OS uses, for `lyly status`."""
     key = _platform_key(platform)
     if key in _SOURCES:
         return _SOURCES[key][2]
@@ -102,6 +102,6 @@ def pick_source(settings, emit=None):
     except Exception as exc:
         log.error(
             "the %s media source (%s) could not be loaded: %s: %s. "
-            "Reinstall lovelylyrics (lyl update) or see `lyl logs`.",
+            "Reinstall lovelylyrics (lyly update) or see `lyly logs`.",
             display, full_name, type(exc).__name__, exc)
         return MissingMediaSource(display, emit, players)

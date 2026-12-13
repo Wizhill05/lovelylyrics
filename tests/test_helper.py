@@ -548,6 +548,7 @@ class SecurityTests(unittest.TestCase):
                     self.assertNotIn(needle, body)
 
     # 4. /bridge/<key> --------------------------------------------------------------
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the C bridge (/bridge) runs on Linux only")
     def test_bridge_wrong_key_or_browser_origin_refused(self):
         cases = [
             ("/bridge/wrong-secret", None),
@@ -670,6 +671,7 @@ class SecurityTests(unittest.TestCase):
                     pass
 
     # 9. Lone surrogates in lyrics -------------------------------------------------------
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the C bridge (/bridge) runs on Linux only")
     def test_lyrics_with_lone_surrogate_keep_page_connected(self):
         sub = Path(self.tmp.name) / "surrogate"
         sub.mkdir(exist_ok=True)

@@ -69,7 +69,7 @@ class LocalInstallTests(unittest.TestCase):
     def test_local_install_layout_and_upgrade_keeps_data(self):
         if not (shutil.which("bash") and shutil.which("tar")):
             self.skipTest("bash/tar not available")
-        with tempfile.TemporaryDirectory(prefix="lyl-install-test-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="lyly-install-test-") as tmp:
             home = Path(tmp) / "home"
             home.mkdir()
             env = self._install_env(home)
@@ -82,7 +82,7 @@ class LocalInstallTests(unittest.TestCase):
 
             self.assertTrue((app / "helper" / "lovelylyrics" / "server.py").is_file())
             self.assertTrue((app / "web" / "index.html").is_file())
-            self.assertTrue((app / "packaging" / "lyl.cmd").is_file())
+            self.assertTrue((app / "packaging" / "lyly.cmd").is_file())
             self.assertTrue((app / "VERSION").is_file())
             self.assertNotEqual((app / "VERSION").read_text().strip(), "")
             self.assertTrue((app / "bin" / "lyricBridge").is_file())
@@ -92,13 +92,13 @@ class LocalInstallTests(unittest.TestCase):
             # The old flat layout must not be recreated.
             self.assertFalse((app / "lovelylyrics-helper").exists())
 
-            lyl = home / ".local" / "bin" / "lyl"
-            self.assertTrue(lyl.is_file())
-            self.assertTrue(os.access(lyl, os.X_OK))
-            lyl_text = lyl.read_text()
+            lyly = home / ".local" / "bin" / "lyly"
+            self.assertTrue(lyly.is_file())
+            self.assertTrue(os.access(lyly, os.X_OK))
+            lyl_text = lyly.read_text()
             self.assertIn("-m lovelylyrics.cli", lyl_text)
             self.assertIn(str(app), lyl_text)
-            self.assertTrue((home / ".local" / "bin" / "LYL").is_symlink())
+            self.assertTrue((home / ".local" / "bin" / "LYLY").is_symlink())
 
             # LYL_NO_SERVICE=1 installs no service for this fake HOME.
             self.assertFalse(
@@ -120,7 +120,7 @@ class LocalInstallTests(unittest.TestCase):
 
 class ArchiveTests(unittest.TestCase):
     def test_make_archive_contents(self):
-        with tempfile.TemporaryDirectory(prefix="lyl-archive-test-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="lyly-archive-test-") as tmp:
             out_dir = Path(tmp) / "dist"
             result = run([sys.executable, str(ROOT / "tools" / "make_archive.py"),
                           "--version", "9.9.9-test", "--out-dir", str(out_dir)])
@@ -134,8 +134,8 @@ class ArchiveTests(unittest.TestCase):
                 "lovelylyrics/helper/lovelylyrics/server.py",
                 "lovelylyrics/web/index.html",
                 "lovelylyrics/bridge/lyric-bridge.c",
-                "lovelylyrics/packaging/lyl",
-                "lovelylyrics/packaging/lyl.cmd",
+                "lovelylyrics/packaging/lyly",
+                "lovelylyrics/packaging/lyly.cmd",
                 "lovelylyrics/packaging/lovelylyrics.service",
                 "lovelylyrics/install.sh",
                 "lovelylyrics/install.ps1",

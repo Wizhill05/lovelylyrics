@@ -5,14 +5,14 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.sh | bash
 #   ./install.sh              install / upgrade and start it
-#   ./install.sh --no-start   install the files only (start it later with: lyl start)
-#   ./install.sh --uninstall  remove it (same as: lyl uninstall)
+#   ./install.sh --no-start   install the files only (start it later with: lyly start)
+#   ./install.sh --uninstall  remove it (same as: lyly uninstall)
 #
 # Environment knobs:
 #   LYL_DOWNLOAD=<url>   download the release archive from this exact URL
 #   LYL_SOURCE=<dir>     install from a local checkout/archive folder instead
 #   LYL_VERSION=<tag>    download that GitHub release instead of the newest
-#   LYL_NO_SERVICE=1     install files and the lyl command, skip the service
+#   LYL_NO_SERVICE=1     install files and the lyly command, skip the service
 set -euo pipefail
 
 REPO_URL="https://github.com/Wizhill05/lovelylyrics"
@@ -97,13 +97,13 @@ have_systemd() {
 }
 
 # --------------------------------------------------------------------------
-# Uninstall: let the lyl command do it when it is present.
+# Uninstall: let the lyly command do it when it is present.
 # --------------------------------------------------------------------------
 if [ "$UNINSTALL" = "1" ]; then
-    if [ -x "$BIN_DIR/lyl" ]; then
-        exec "$BIN_DIR/lyl" uninstall "$@"
+    if [ -x "$BIN_DIR/lyly" ]; then
+        exec "$BIN_DIR/lyly" uninstall "$@"
     fi
-    # Fallback when lyl is already gone: remove the service and the app,
+    # Fallback when lyly is already gone: remove the service and the app,
     # keep the data folder unless --purge was given.
     PURGE=0
     for arg in "$@"; do
@@ -122,14 +122,14 @@ if [ "$UNINSTALL" = "1" ]; then
         launchctl bootout "gui/$(id -u)/$SERVICE_LABEL" >/dev/null 2>&1 || true
         rm -f "$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist"
     fi
-    rm -f "$BIN_DIR/lyl" "$BIN_DIR/LYL"
+    rm -f "$BIN_DIR/lyly" "$BIN_DIR/LYLY"
     rm -rf "$APP_DIR"
     if [ "$PURGE" = "1" ]; then
         rm -rf "$DATA_DIR" "$CONFIG_DIR" "$CACHE_DIR"
         echo "Removed lovelylyrics and its saved data."
     else
         echo "Removed lovelylyrics. Your saved lyrics and timing fixes stay in $DATA_DIR"
-        echo "(run 'lyl uninstall --purge' before removing lyl to delete those too)."
+        echo "(run 'lyly uninstall --purge' before removing lyly to delete those too)."
     fi
     exit 0
 fi
@@ -298,7 +298,7 @@ setup_python() {
         echo "Setting up Python (one time, ~30 MB)..."
         ensure_uv
         rm -rf "$APP_DIR/venv"
-        # Python lives inside the app folder (lyl uninstall removes it); uv's cache is temporary.
+        # Python lives inside the app folder (lyly uninstall removes it); uv's cache is temporary.
         UV_PYTHON_INSTALL_DIR="$APP_DIR/python-runtime" UV_CACHE_DIR="$TMP/uv-cache" \
         "$APP_DIR/bin/uv" venv --python 3.12 "$APP_DIR/venv" \
             || die "I couldn't set up Python. Reading the message above may help; then run the install command again."
@@ -449,9 +449,9 @@ stop_existing_service() {
 
 install_lyl() {
     mkdir -p "$BIN_DIR"
-    if [ -f "$SRC_DIR/packaging/lyl" ]; then
-        render_template "$SRC_DIR/packaging/lyl" "$BIN_DIR/lyl" raw \
-            || die "I couldn't install the lyl command. Please try again."
+    if [ -f "$SRC_DIR/packaging/lyly" ]; then
+        render_template "$SRC_DIR/packaging/lyly" "$BIN_DIR/lyly" raw \
+            || die "I couldn't install the lyly command. Please try again."
     else
         {
             printf '%s\n' '#!/bin/sh'
@@ -459,10 +459,21 @@ install_lyl() {
             printf '%s\n' 'PYTHONPATH="$APP_DIR/helper${PYTHONPATH:+:$PYTHONPATH}"'
             printf '%s\n' 'export PYTHONPATH'
             printf '%s\n' 'exec "$APP_DIR/python" -m lovelylyrics.cli "$@"'
-        } > "$BIN_DIR/lyl" || die "I couldn't install the lyl command. Please try again."
+        } > "$BIN_DIR/lyly" || die "I couldn't install the lyly command. Please try again."
     fi
-    chmod 755 "$BIN_DIR/lyl" || die "I couldn't install the lyl command. Please try again."
-    ln -sf "$BIN_DIR/lyl" "$BIN_DIR/LYL" || true
+    chmod 755 "$BIN_DIR/lyly" || die "I couldn't install the lyly command. Please try again."
+    # Upper-case alias for case-sensitive file systems only: on macOS (case-insensitive)
+    # LYLY already is lyly, and linking it would replace the command with a link to itself.
+    [ -e "$BIN_DIR/LYLY" ] || ln -s "lyly" "$BIN_DIR/LYLY" 2>/dev/null || true
+    # The command used to be called lyl: remove our old wrappers (only ours).
+    for _old in "$BIN_DIR/lyl" "$BIN_DIR/LYL"; do
+        if [ -L "$_old" ] || { [ -f "$_old" ] && grep -q "lovelylyrics" "$_old" 2>/dev/null; }; then
+            case "$(cd "$BIN_DIR" && ls -i lyly 2>/dev/null | awk '{print $1}')" in
+                "$(ls -i "$_old" 2>/dev/null | awk '{print $1}')") ;;  # same file (case-insensitive fs)
+                *) rm -f "$_old" ;;
+            esac
+        fi
+    done
     case ":$PATH:" in
         *":$BIN_DIR:"*) return 0 ;;
     esac
@@ -473,7 +484,7 @@ install_lyl() {
         fi
         printf '\n# lovelylyrics\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$_rc" || true
     done
-    echo "I put $BIN_DIR on your PATH. Open a new terminal, then type: lyl"
+    echo "I put $BIN_DIR on your PATH. Open a new terminal, then type: lyly"
 }
 
 install_service_linux() {
@@ -540,7 +551,7 @@ install_service_macos() {
     if launchctl load "$_plist" >/dev/null 2>&1; then
         return 0
     fi
-    echo "Sorry - macOS would not register the background service. After installing, try: lyl restart" >&2
+    echo "Sorry - macOS would not register the background service. After installing, try: lyly restart" >&2
     echo "More detail should appear in $LOG_FILE" >&2
     return 1
 }
@@ -661,7 +672,7 @@ VERSION_TEXT=$(head -n 1 "$APP_DIR/VERSION" 2>/dev/null | tr -d '\r' || echo "")
 
 if [ "$NO_START" = "1" ]; then
     echo "Done! lovelylyrics $VERSION_TEXT is installed (not started, as requested)."
-    echo "Start it with: lyl start   (open a new terminal first if lyl is not found)"
+    echo "Start it with: lyly start   (open a new terminal first if lyly is not found)"
     exit 0
 fi
 
@@ -675,14 +686,14 @@ fi
 if wait_for_helper; then
     echo ""
     echo "Done! lovelylyrics $VERSION_TEXT is installed and running."
-    echo "Type lyl to open it. (Type lyl help to see the other commands.)"
+    echo "Type lyly to open it. (Type lyly help to see the other commands.)"
     exit 0
 fi
 
 echo "Sorry - lovelylyrics $VERSION_TEXT is installed, but it didn't start answering within 15 seconds." >&2
 if [ "$OS_NAME" = "linux" ]; then
-    echo "Try: lyl logs   (or: journalctl --user -u lovelylyrics -n 50)" >&2
+    echo "Try: lyly logs   (or: journalctl --user -u lovelylyrics -n 50)" >&2
 else
-    echo "Try: lyl logs   (the log file is $LOG_FILE)" >&2
+    echo "Try: lyly logs   (the log file is $LOG_FILE)" >&2
 fi
 exit 1

@@ -9,13 +9,13 @@ param(
 #
 #   irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1 | iex
 #   .\install.ps1              install / upgrade and start it
-#   .\install.ps1 -Uninstall   remove it (same as: lyl uninstall)
+#   .\install.ps1 -Uninstall   remove it (same as: lyly uninstall)
 #
 # Environment knobs:
 #   LYL_DOWNLOAD=<url>   download the release archive from this exact URL
 #   LYL_SOURCE=<dir>     install from a local checkout/archive folder instead
 #   LYL_VERSION=<tag>    download that GitHub release instead of the newest
-#   LYL_NO_SERVICE=1     install files and the lyl command, skip the service
+#   LYL_NO_SERVICE=1     install files and the lyly command, skip the service
 
 $script:LylRepoUrl = "https://github.com/Wizhill05/lovelylyrics"
 $script:LylScriptRoot = $PSScriptRoot
@@ -229,7 +229,7 @@ function Lyl-AddBinToUserPath {
         }
     }
     catch {
-        Write-Host "I could not add the lyl command to your PATH. You can still run it from $BinDir\lyl.cmd"
+        Write-Host "I could not add the lyly command to your PATH. You can still run it from $BinDir\lyly.cmd"
         Lyl-WriteDetail $_.Exception.Message
     }
     try {
@@ -326,7 +326,7 @@ function Lyl-InstallWindowsService {
         }
         catch {
             Lyl-WriteDetail $_.Exception.Message
-            Write-Host "The background task is set up, but I could not start it just now. Type 'lyl start' after opening a new PowerShell window."
+            Write-Host "The background task is set up, but I could not start it just now. Type 'lyly start' after opening a new PowerShell window."
             return $false
         }
     }
@@ -344,7 +344,7 @@ function Lyl-InstallWindowsService {
     }
     catch {
         Lyl-WriteDetail $_.Exception.Message
-        Write-Host "I could not set lovelylyrics to start in the background. Type 'lyl start' after opening a new PowerShell window."
+        Write-Host "I could not set lovelylyrics to start in the background. Type 'lyly start' after opening a new PowerShell window."
         return $false
     }
     try {
@@ -353,7 +353,7 @@ function Lyl-InstallWindowsService {
     }
     catch {
         Lyl-WriteDetail $_.Exception.Message
-        Write-Host "I could not start lovelylyrics in the background just now. Type 'lyl start' after opening a new PowerShell window."
+        Write-Host "I could not start lovelylyrics in the background just now. Type 'lyly start' after opening a new PowerShell window."
         return $false
     }
 }
@@ -432,7 +432,7 @@ function Invoke-LylInstallerMain {
     }
 
     if ($Uninstall) {
-        $lylCmd = Join-Path $binDir "lyl.cmd"
+        $lylCmd = Join-Path $binDir "lyly.cmd"
         $uninstallArgs = @()
         if ($Purge) {
             $uninstallArgs += "--purge"
@@ -450,7 +450,7 @@ function Invoke-LylInstallerMain {
             }
             catch {
                 Lyl-WriteDetail $_.Exception.Message
-                Write-Host "Sorry - 'lyl uninstall' did not finish. Type 'lyl logs' for clues, then try again."
+                Write-Host "Sorry - 'lyly uninstall' did not finish. Type 'lyly logs' for clues, then try again."
                 return $false
             }
         }
@@ -470,7 +470,7 @@ function Invoke-LylInstallerMain {
             }
             catch {
                 Lyl-WriteDetail $_.Exception.Message
-                Write-Host "Sorry - uninstall did not finish. Please try 'lyl uninstall' again."
+                Write-Host "Sorry - uninstall did not finish. Please try 'lyly uninstall' again."
                 return $false
             }
             finally {
@@ -729,7 +729,7 @@ function Invoke-LylInstallerMain {
 
         try {
             Lyl-RemoveIfExists -Path $venvDir -Recurse
-            # Keep Python inside the app folder (removed by lyl uninstall) and uv's download
+            # Keep Python inside the app folder (removed by lyly uninstall) and uv's download
             # cache in the temporary folder (removed when this script ends).
             $env:UV_PYTHON_INSTALL_DIR = Join-Path $appDir "python-runtime"
             $env:UV_CACHE_DIR = Join-Path $tempRoot "uv-cache"
@@ -794,8 +794,8 @@ function Invoke-LylInstallerMain {
         }
 
         try {
-            $lylDest = Join-Path $binDir "lyl.cmd"
-            $lylSrc = Join-Path (Join-Path $sourceRoot "packaging") "lyl.cmd"
+            $lylDest = Join-Path $binDir "lyly.cmd"
+            $lylSrc = Join-Path (Join-Path $sourceRoot "packaging") "lyly.cmd"
             if (Test-Path -LiteralPath $lylSrc -PathType Leaf) {
                 Copy-Item -LiteralPath $lylSrc -Destination $lylDest -Force
             }
@@ -813,10 +813,12 @@ endlocal & exit /b %ERRORLEVEL%
         }
         catch {
             Lyl-WriteDetail $_.Exception.Message
-            Write-Host "Sorry - I could not install the lyl command. Please try again."
+            Write-Host "Sorry - I could not install the lyly command. Please try again."
             return $false
         }
 
+        # The command used to be called lyl: remove the old wrapper.
+        Lyl-RemoveIfExists -Path (Join-Path $binDir "lyl.cmd")
         Lyl-AddBinToUserPath -BinDir $binDir
 
         try {
@@ -832,7 +834,7 @@ endlocal & exit /b %ERRORLEVEL%
 
         if ($noService) {
             Write-Host "Done! lovelylyrics $versionText is installed (not started, as requested)."
-            Write-Host "Type lyl to open it. (Open a new PowerShell window first if lyl is not found.)"
+            Write-Host "Type lyly to open it. (Open a new PowerShell window first if lyly is not found.)"
             return $true
         }
 
@@ -840,14 +842,14 @@ endlocal & exit /b %ERRORLEVEL%
         $serviceOk = Lyl-InstallWindowsService -Paths $paths -PythonW $pythonW -WrapperPath $wrapperPath
         if (Lyl-WaitForHelper -Port $port) {
             Write-Host ""
-            Write-Host "Done! Type lyl to open it."
+            Write-Host "Done! Type lyly to open it."
             Write-Host "lovelylyrics $versionText is installed and running in the background."
-            Write-Host "Type lyl help to see the other commands."
+            Write-Host "Type lyly help to see the other commands."
             return $true
         }
-        Write-Host "Sorry - lovelylyrics $versionText is installed, but it didn't start answering within 15 seconds. Type 'lyl logs' in a new PowerShell window (the log file is $logFile)."
+        Write-Host "Sorry - lovelylyrics $versionText is installed, but it didn't start answering within 15 seconds. Type 'lyly logs' in a new PowerShell window (the log file is $logFile)."
         if (-not $serviceOk) {
-            Write-Host "You can also try typing 'lyl start' in a new PowerShell window."
+            Write-Host "You can also try typing 'lyly start' in a new PowerShell window."
         }
         return $false
     }
