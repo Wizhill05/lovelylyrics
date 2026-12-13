@@ -68,7 +68,8 @@ COVER_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
                ".gif": "image/gif", ".bmp": "image/bmp", ".avif": "image/avif"}
 PAGE_COMMANDS = {"play", "pause", "next", "previous", "seek"}
 PLAYER_NAME_RE = re.compile(
-    r"^(org\.mpris\.MediaPlayer2\.[A-Za-z0-9_.\-]{1,200}|win:[A-Za-z0-9_.!\-]{1,200}|mac:(spotify|music))$")
+    r"^(org\.mpris\.MediaPlayer2\.[A-Za-z0-9_.\-]{1,200}|win:[A-Za-z0-9_.!\-]{1,200}|mac:(spotify|music)"
+    r"|android:[A-Za-z0-9_.\-]{1,200})$")
 PLAYERS_PREF_RE = re.compile(r"^[A-Za-z0-9_.\-, ]{0,500}$")
 SEQ_RE = re.compile(r"^[A-Za-z0-9_\-]{1,24}$")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -555,6 +556,10 @@ class Helper:
         self._media_decided = media_source != "auto"
         self._media_task = None
         self._media_failures = 0
+        # Android (docs/ANDROID.md): /proc/net/tcp is unreadable there, so the
+        # same-user check cannot tell users apart. LYL_ANDROID_TOKEN, set by
+        # the app per launch, replaces it: see same_user(). Read once, here.
+        self.android_token = os.environ.get("LYL_ANDROID_TOKEN") or ""
         self.key = secrets.token_urlsafe(24)
         self.cover_token = secrets.token_urlsafe(18)
         self.lyrics = Lyrics(settings.lyrics_dir if settings.save_lyrics else "", settings.offsets_file)
@@ -1233,14 +1238,27 @@ class Helper:
                       f"X-Lovelylyrics: {VERSION}\r\n\r\n")
                      .encode("ascii"))
 
-    def same_user(self, writer) -> bool:
+    def same_user(self, writer, req=None) -> bool:
         peer = writer.get_extra_info("peername")
         if not peer or peer[0] not in ("127.0.0.1", "::1"):
+            return False
+        if self.android_token:
+            # Android: no /proc/net/tcp to ask who owns the socket, so the
+            # per-launch token the app plants as this WebView's cookie is the
+            # proof instead (other apps cannot read those cookies). Without
+            # LYL_ANDROID_TOKEN this branch never runs and the check below
+            # is exactly the desktop one.
+            if req is None:
+                return False
+            for part in req.header("cookie").split(";"):
+                name, sep, value = part.partition("=")
+                if sep and name.strip() == "lyl_token":
+                    return hmac.compare_digest(value.strip().encode(), self.android_token.encode())
             return False
         return peer_is_same_user(peer[0], peer[1], self.s.port)
 
     async def upgrade_page(self, req, reader, writer):
-        if not self.same_user(writer):
+        if not self.same_user(writer, req):
             writer.write(response(403, b"other user\n"))
             return
         err = self.handshake_error(req)
@@ -1263,7 +1281,7 @@ class Helper:
         given = req.path[len("/bridge/"):]
         # The bridge is a program, not a browser: anything with an Origin is a web page trying.
         if req.header("origin") or not hmac.compare_digest(given.encode(), self.key.encode()) or \
-                not self.same_user(writer):
+                not self.same_user(writer, req):
             writer.write(response(403, b"forbidden\n"))
             return
         err = self.handshake_error(req)

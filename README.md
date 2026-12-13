@@ -76,6 +76,13 @@ For developers: `git clone https://github.com/Wizhill05/lovelylyrics.git && cd l
 ./install.sh` installs from the checkout (on Windows: `.\install.ps1`); re-running either upgrades
 in place and keeps your data.
 
+## Android (preview)
+
+`android/` is the same app for Android phones: the `web/` lyrics page in a full-screen WebView and
+the Python helper running inside the app (Chaquopy), reading what's playing from Android's media
+sessions. It asks for notification access once, so it can see the player. Build it with
+`cd android && ./gradlew assembleDebug`; see [docs/ANDROID.md](docs/ANDROID.md).
+
 ## Using it
 
 Move the mouse to show the controls; they fade out when it rests.

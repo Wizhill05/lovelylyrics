@@ -1,9 +1,10 @@
 """What is playing, from the operating system (the "media source").
 
-Linux keeps using the C bridge as a child process. On Windows and macOS the
-source runs inside the helper process instead (Part B: media_windows.py,
-media_macos.py). All three speak the same messages: the helper hands the
-source an `emit` callback and routes what it emits -- {"type": "tick", ...}
+Linux keeps using the C bridge as a child process. On Windows, macOS and
+Android the source runs inside the helper process instead (Part B:
+media_windows.py, media_macos.py, media_android.py). All three speak the
+same messages: the helper hands the source an `emit` callback and routes
+what it emits -- {"type": "tick", ...}
 and {"type": "cmd_result", ...} -- to exactly the handlers the bridge
 messages go to, and sends commands back through command().
 
@@ -18,7 +19,7 @@ log = logging.getLogger("lovelylyrics")
 
 
 class MediaSource:
-    """Base class for the in-process media sources (Windows, macOS)."""
+    """Base class for the in-process media sources (Windows, macOS, Android)."""
 
     name = "windows"  # shown by `lyly status`
 
@@ -60,11 +61,22 @@ class MissingMediaSource(MediaSource):
 _SOURCES = {
     "win32": ("media_windows", "WindowsMediaSource", "windows"),
     "darwin": ("media_macos", "MacMediaSource", "macos"),
+    "android": ("media_android", "AndroidMediaSource", "android"),
 }
 
 
 def _platform_key(platform=None):
-    p = sys.platform if platform is None else platform
+    if platform is None:
+        # Under Chaquopy (and Python 3.13+'s android build) the interpreter
+        # announces itself with sys.getandroidapilevel / sys.platform ==
+        # "android"; an explicit platform argument always wins over this.
+        if hasattr(sys, "getandroidapilevel") or sys.platform == "android":
+            return "android"
+        p = sys.platform
+    else:
+        p = platform
+    if p == "android":
+        return "android"
     if p.startswith("win"):
         return "win32"
     return p
