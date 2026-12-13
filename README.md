@@ -54,6 +54,16 @@ Move the mouse to show the controls; they fade out when it rests.
 | F | full screen |
 | S | settings |
 
+### Themes
+
+1. **Brat**: the word being sung, big, on lime green.
+2. **Lyric sheet**: the whole song, the sung line lighting up letter by letter; click a line to jump there.
+3. **Chalk**: hand-drawn words and doodles on a blackboard (WebGL2; plain 2D without it).
+4. **Classic**: the lyric sheet with the cover blurred into slowly turning glows, and its own controls.
+5. **Word**: the song typed into an old word processor on a CRT monitor, typos and proofreading
+   included (WebGL2). It is the heaviest theme; if it stutters, turn on *Word theme: lower
+   resolution* in Settings.
+
 Timing fixes are saved per song by the helper and come back the next time that song plays.
 Page settings (theme, frame cap, rude-word filter, a default timing for all songs) are kept in the
 browser.
@@ -114,7 +124,8 @@ Restart after changes: `systemctl --user restart lovelylyrics`.
 - **No build step for the web app**: ES modules served as they are. Themes load on first use.
 - **Song and controls bar**: ilovelyrics' Brat theme has only Previous/Next. Here a shared bar
   with the song, play/pause and a seek bar appears while the mouse moves, so every theme shows
-  where the song is. It can be turned off in Settings.
+  where the song is. It can be turned off in Settings. Classic and Word have controls of their own,
+  so they hide it (except on narrow screens for Classic).
 
 ## Development
 
@@ -122,7 +133,7 @@ Restart after changes: `systemctl --user restart lovelylyrics`.
 tests/run_all.sh          # everything below
 python3 -m unittest discover -s tests/ref   # ilovelyrics' own tests for the vendored code (bridge under dbus-run-session)
 python3 -m unittest tests/test_helper.py    # helper: security rules and a fake player end to end
-(cd tests/browser && npm install) && tests/browser/run.sh brat chalk classic word
+(cd tests/browser && npm install) && tests/browser/run.sh brat sheet chalk classic word
 ```
 
 The browser checks run a pretend MPRIS player (`tests/ref/fake_player.py`) in a private D-Bus

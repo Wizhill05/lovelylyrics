@@ -44,7 +44,12 @@ try {
     const page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 800 });
     const consoleErrors = [];
-    page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") consoleErrors.push(m.text()); });
+    page.on("console", async (m) => {
+        if (m.type() !== "error" && m.type() !== "warning") return;
+        // Error objects print as "JSHandle@error": ask the page for their message.
+        const parts = await Promise.all(m.args().map((a) => a.evaluate((v) => (v instanceof Error ? `${v.name}: ${v.message}` : String(v))).catch(() => "?")));
+        consoleErrors.push(parts.length ? parts.join(" ") : m.text());
+    });
     page.on("pageerror", (e) => consoleErrors.push(String(e)));
     await page.evaluateOnNewDocument((theme) => {
         localStorage.setItem("lovelylyrics.settings.v1", JSON.stringify({ theme }));
@@ -276,6 +281,76 @@ try {
             check("classic: narrow screens get the shell's controls back", await page.$eval(".transport", (e) => getComputedStyle(e).display !== "none"));
             await page.screenshot({ path: `${outDir}/classic-narrow.png` });
             await page.setViewport({ width: 1280, height: 800 });
+        }
+        if (t === "word" && (await page.evaluate(() => window.lovelylyrics.theme.constructor.id)) !== "word") {
+            console.log("word did not load:", consoleErrors.join(" | "));
+        }
+        if (t === "word") {
+            const w = await page.evaluate(() => {
+                const th = window.lovelylyrics.theme;
+                if (!th.doc) return { id: th.constructor.id, err: "no doc" };
+                const step = th.step;
+                if (!step) return { id: th.constructor.id, err: "no step", steps: th.doc.steps.length, idx: th.stepIndex };
+                return { gl: Boolean(th.gl), vw: th.vw, vh: th.vh, text: step.text, row: step.row, rows: th.doc.rows.length,
+                    shown: th.doc.rows[step.row]?.words?.map((x) => x.text).join(" ") };
+            });
+            if (w.err) results.push("info word state: " + JSON.stringify(w));
+            check("word: draws through WebGL2 (the CRT)", w.gl);
+            check("word: the simulated screen is a few hundred pixels high", w.vh >= 320 && w.vh < 700, `${w.vw}x${w.vh}`);
+            check("word: types the current line", w.rows > 3 && w.text !== "", `row ${w.row}: "${w.text}" of "${w.shown}"`);
+            // The middle of the screen is not black: the page shows through the tube.
+            // The middle of the screen is not black: the page shows through the tube. Read right after
+            // drawing a frame, before the browser presents (and clears) the WebGL picture.
+            const lit = await page.evaluate(() => {
+                const th = window.lovelylyrics.theme;
+                const gl = th.gl;
+                th.drawnKey = "";
+                th.frame(performance.now());
+                const d = new Uint8Array(64 * 64 * 4);
+                gl.readPixels(gl.drawingBufferWidth / 2 - 32, gl.drawingBufferHeight / 2 - 32, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, d);
+                let sum = 0;
+                for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+                return sum / (64 * 64 * 3);
+            });
+            check("word: the tube shows the picture", lit > 60, `mean ${lit.toFixed(0)}`);
+            const s1 = await page.evaluate(() => window.lovelylyrics.theme.stepIndex);
+            await sleep(1200);
+            const s2 = await page.evaluate(() => window.lovelylyrics.theme.stepIndex);
+            check("word: keeps typing with the song", s2 > s1, `${s1} -> ${s2}`);
+            await page.keyboard.press("Space");
+            await waitFor(page, () => !window.lovelylyrics.backend.isPlaying);
+            await sleep(2200); // the switch-on animation ends
+            const pausedFrames = await page.evaluate(() => new Promise((res) => {
+                const th = window.lovelylyrics.theme;
+                let n = 0;
+                const orig = th.frame.bind(th);
+                th.frame = (t) => { n += 1; return orig(t); };
+                setTimeout(() => { th.frame = orig; res(n); }, 1000);
+            }));
+            check("word: nothing is drawn while paused", pausedFrames <= 2, `${pausedFrames} frames in 1 s`);
+            await page.keyboard.press("Space");
+            await waitFor(page, () => window.lovelylyrics.backend.isPlaying);
+            // The toolbar's play button, found through the tube's bulge (toDesk mirrors crt.frag).
+            const playAt = await page.evaluate(() => {
+                const th = window.lovelylyrics.theme;
+                for (let y = 0; y < 300; y += 2) for (let x = 0; x < 1280; x += 2) {
+                    if (th.targetAt(th.toDesk(x, y)) === "play") return { x: x + 3, y: y + 3 };
+                }
+                return null;
+            });
+            if (playAt) {
+                await page.mouse.click(playAt.x, playAt.y);
+                await waitFor(page, () => !window.lovelylyrics.backend.isPlaying, 3000);
+            }
+            check("word: the toolbar's play button pauses", playAt && !(await page.evaluate(() => window.lovelylyrics.backend.isPlaying)), JSON.stringify(playAt));
+            await page.keyboard.press("Space");
+            await waitFor(page, () => window.lovelylyrics.backend.isPlaying);
+            await page.evaluate(() => window.lovelylyrics.settings.set("wordLowRes", true));
+            await sleep(800);
+            const low = await page.evaluate(() => { const c = document.querySelector(".theme-word canvas"); return [c.width, c.clientWidth]; });
+            check("word: the lower-resolution setting draws fewer pixels", low[0] <= low[1] / 2 + 1, `${low[0]} px for ${low[1]} css px`);
+            await page.screenshot({ path: `${outDir}/word-lowres.png` });
+            await page.evaluate(() => window.lovelylyrics.settings.set("wordLowRes", false));
         }
         const fps = await page.evaluate(() => window.lovelylyrics.fps);
         results.push(`info theme ${t}: ~${fps.toFixed(0)} fps in headless software rendering (not meaningful for real screens)`);
