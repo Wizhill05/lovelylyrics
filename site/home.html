@@ -49,11 +49,6 @@ a { color: inherit; }
 
 /* ---- backdrops ---- */
 .backdrop { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
-.orb { position: absolute; border-radius: 50%; filter: blur(90px); opacity: 0; transition: opacity 600ms var(--ease); }
-.orb.a { width: 70vmax; height: 70vmax; left: -18vmax; top: -24vmax; background: #c2410c; }
-.orb.b { width: 60vmax; height: 60vmax; right: -20vmax; bottom: -26vmax; background: #6d28d9; }
-.vignette { position: absolute; inset: 0; opacity: 0; transition: opacity 600ms var(--ease);
-    background: linear-gradient(to bottom, rgba(5, 8, 13, 0.56), rgba(5, 8, 13, 0.44) 50%, rgba(5, 8, 13, 0.72)); }
 .scan { position: absolute; inset: 0; opacity: 0;
     background: repeating-linear-gradient(to bottom, rgba(255,255,255,0.035) 0 1px, transparent 1px 3px); }
 
@@ -145,10 +140,7 @@ main {
     scrollbar-width: none;
 }
 .cmd code::-webkit-scrollbar { display: none; }
-.cmd .hint {
-    flex: none; font-size: 11px; font-weight: 600; white-space: nowrap;
-    padding: 5px 10px; border-radius: 12px; background: var(--chip-fill); color: var(--muted);
-}
+.cmd .copy { flex: none; height: 32px; }
 .os { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .os .chip { height: 30px; font-size: 12px; }
 
@@ -187,14 +179,11 @@ body.t-brat .line {
 }
 body.t-brat .status { font-family: Calibri, Carlito, "Liberation Sans", Arial, sans-serif; font-size: 20px; }
 
-/* ---- Classic / Lyric sheet: the word line lights up as it's sung ---- */
-body.t-classic { --bg: #06080c; }
-body.t-classic .orb { opacity: 0.55; }
-body.t-classic .vignette { opacity: 1; }
+/* ---- Lyric sheet: the word line lights up as it's sung ---- */
 body.t-sheet { --bg: #0b0e13; }
-body.t-classic .line .w, body.t-sheet .line .w { color: rgba(255, 255, 255, 0.34); }
-body.t-classic .line .w.past, body.t-sheet .line .w.past { color: #fff; }
-body.t-classic .line .w.now, body.t-sheet .line .w.now { color: #fff; transform: scale(1.04); }
+body.t-sheet .line .w { color: rgba(255, 255, 255, 0.34); }
+body.t-sheet .line .w.past { color: #fff; }
+body.t-sheet .line .w.now { color: #fff; transform: scale(1.04); }
 body.t-sheet .line { font-size: clamp(36px, 6.4vw, 76px); }
 
 /* ---- Chalk: hand-drawn on a blackboard ---- */
@@ -235,7 +224,7 @@ body.t-word .status, body.t-word .cmd code { text-shadow: 0 0 8px rgba(180, 220,
     .status { font-size: 16px; }
     body.t-brat .status { font-size: 17px; }
     .cmd { flex-direction: column; align-items: stretch; gap: 8px; padding: 12px 14px; border-radius: 18px; }
-    .cmd .hint { align-self: center; }
+    .cmd .copy { align-self: center; justify-content: center; min-width: 96px; }
     .cmd code { white-space: normal; overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -245,7 +234,7 @@ body.t-word .status, body.t-word .cmd code { text-shadow: 0 0 8px rgba(180, 220,
 </style>
 </head>
 <body class="t-brat light">
-<div class="backdrop" aria-hidden="true"><div class="orb a"></div><div class="orb b"></div><div class="vignette"></div><div class="scan"></div></div>
+<div class="backdrop" aria-hidden="true"><div class="scan"></div></div>
 
 <div class="chips">
   <div class="chip-wrap">
@@ -267,9 +256,9 @@ body.t-word .status, body.t-word .cmd code { text-shadow: 0 0 8px rgba(180, 220,
 <main>
   <h1 class="line" id="line" aria-label="Install lovelylyrics first"></h1>
   <p class="status" id="where">Open <b>PowerShell</b> and paste this. When it finishes, type <b>lyly</b>.</p>
-  <div class="cmd" id="cmd-box" tabindex="0" title="Click to select">
+  <div class="cmd" id="cmd-box">
     <code id="cmd">irm https://lyly.aryansingh.space | iex</code>
-    <span class="hint" id="hint">click, then Ctrl+C</span>
+    <button class="chip copy" id="copy" type="button">Copy</button>
   </div>
   <div class="os" role="tablist" aria-label="Your computer">
     <button class="chip" type="button" role="tab" data-os="win">Windows</button>
@@ -338,16 +327,37 @@ body.t-word .status, body.t-word .cmd code { text-shadow: 0 0 8px rgba(180, 220,
   });
   showOS(isMac ? "mac" : /Linux|X11|CrOS/.test(ua) && !/Android/.test(ua) ? "linux" : "win");
 
-  // No Copy button on purpose: pages that write "| iex" commands to the clipboard look like
-  // ClickFix malware to uBlock Origin. Clicking selects the command; the visitor copies it.
-  if (isMac) document.getElementById("hint").textContent = "click, then ⌘C";
+  // Copy. uBlock Origin's ClickFix filter watches navigator.clipboard.writeText and
+  // execCommand("copy") for commands like "irm … | iex" and blocks them with a scary banner.
+  // navigator.clipboard.write puts exactly the text shown above on the clipboard, nothing
+  // hidden. If the browser can't, the command is selected so Ctrl+C / ⌘C copies it.
+  var copyKey = isMac ? "⌘C" : "Ctrl+C";
   function selectCmd() {
     var r = document.createRange(); r.selectNodeContents(document.getElementById("cmd"));
     var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
   }
-  var box = document.getElementById("cmd-box");
-  box.addEventListener("click", selectCmd);
-  box.addEventListener("focus", selectCmd);
+  var copyBtn = document.getElementById("copy");
+  var copyTimer = 0;
+  function flash(text) {
+    copyBtn.textContent = text;
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(function () { copyBtn.textContent = "Copy"; }, 1800);
+  }
+  copyBtn.addEventListener("click", function (e) {
+    e.stopPropagation();
+    var text = document.getElementById("cmd").textContent;
+    var done = function () { flash("Copied"); };
+    var manual = function () { selectCmd(); flash("Press " + copyKey); };
+    try {
+      if (navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
+        var item = new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }) });
+        navigator.clipboard.write([item]).then(done, manual);
+      } else {
+        manual();
+      }
+    } catch (err) { manual(); }
+  });
+  document.getElementById("cmd-box").addEventListener("click", selectCmd);
 
   // ---- the line, drawn the way each theme draws lyrics
   var WORDS = ["Install", "lovelylyrics", "first"];
@@ -373,7 +383,7 @@ body.t-word .status, body.t-word .cmd code { text-shadow: 0 0 8px rgba(180, 220,
       return s;
     });
   }
-  function karaoke() {   // Classic and the lyric sheet: words light up as they're sung, then repeat
+  function karaoke() {   // The lyric sheet: words light up as they're sung, then repeat
     if (reduce) { spans.forEach(function (s) { s.classList.add("past"); }); return; }
     var step = 0;
     function tick() {
@@ -409,7 +419,6 @@ body.t-word .status, body.t-word .cmd code { text-shadow: 0 0 8px rgba(180, 220,
   // ---- themes: the same five as the app
   var THEMES = [
     { id: "brat",    label: "Brat",        sub: "Minimal: the current word only",      light: true },
-    { id: "classic", label: "Classic",     sub: "Cover, controls and the lyric sheet", light: false },
     { id: "sheet",   label: "Lyric sheet", sub: "The whole song, line by line",        light: false },
     { id: "chalk",   label: "Chalk",       sub: "Hand-drawn words that act",           light: false },
     { id: "word",    label: "Word",        sub: "Typed on an old monitor",             light: false }
@@ -423,7 +432,7 @@ body.t-word .status, body.t-word .cmd code { text-shadow: 0 0 8px rgba(180, 220,
     menu.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-checked", String(b.dataset.id === t.id)); });
     clearTimers();
     if (t.id === "word") typeOut();
-    else { buildLine(); if (t.id === "classic" || t.id === "sheet") karaoke(); }
+    else { buildLine(); if (t.id === "sheet") karaoke(); }
     save(THEME_KEY, t.id);
   }
   THEMES.forEach(function (t) {
