@@ -7,7 +7,8 @@ One loopback port serves three things:
   /cover/TOKEN/N  the cover of the current song when the player gave a local file
 
 Security model (see SECURITY.md): any web site the user visits can try to reach this port, so
-  * we listen on 127.0.0.1 only,
+  * we listen on the loopback addresses only (127.0.0.1 and ::1, so another local account
+    cannot take ::1 and serve a page at the trusted localhost origin),
   * every request must name us in Host (stops DNS rebinding),
   * /ws needs an Origin from the allow list; nothing is sent before that check,
   * page messages are parsed as JSON, checked field by field, and only a fixed command word and a
@@ -17,15 +18,18 @@ Security model (see SECURITY.md): any web site the user visits can try to reach 
 """
 import argparse
 import asyncio
+import errno
 import hmac
 import json
 import logging
 import mimetypes
 import os
 import re
+import resource
 import secrets
 import shutil
 import signal
+import socket
 import sys
 import time
 import urllib.parse
@@ -43,6 +47,11 @@ MAX_PAGES = 16
 PAGE_MAX_MESSAGE = 16 * 1024
 BRIDGE_MAX_MESSAGE = 8 * 1024 * 1024
 MAX_HEAD = 8 * 1024
+MAX_PENDING = 64            # connections still sending their request head
+HEAD_TIMEOUT = 5            # whole request head, seconds
+STATIC_RESCAN_INTERVAL = 5  # seconds between rescans after a 404
+PAGE_PING_INTERVAL = 60     # seconds between WebSocket pings to a page
+ACCEPT_LOG_INTERVAL = 10    # seconds between accept-error log lines
 COVER_MAX_BYTES = 15 * 1024 * 1024
 COVER_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
                ".gif": "image/gif", ".bmp": "image/bmp", ".avif": "image/avif"}
@@ -67,6 +76,8 @@ def normalize_origin(value: str) -> str:
     if not m:
         return ""
     scheme, host, port = m.groups()
+    if scheme == "http" and host not in ("127.0.0.1", "localhost", "[::1]"):
+        return ""  # plain http is refused for public sites; https only there
     if port and int(port) > 65535:
         return ""
     if port and int(port) == (443 if scheme == "https" else 80):
@@ -87,7 +98,7 @@ class Settings:
         for o in allowed_origins or ():
             n = normalize_origin(o)
             if not n:
-                raise ValueError(f"not an origin: {o!r} (want https://host[:port])")
+                raise ValueError(f"not an origin: {o!r} (want https://host[:port], or http://loopback[:port])")
             self.extra_origins.append(n)
         self.save_lyrics = bool(save_lyrics)
         self.lyrics_dir = lyrics_dir or DEFAULT_LYRICS_DIR
@@ -164,14 +175,41 @@ def load_settings(argv=None) -> Settings:
 
 # ---- Who is on the other end -----------------------------------------------------------------
 
-def peer_uid(peer_port: int, our_port: int):
-    """Unix user owning the loopback TCP socket 127.0.0.1:peer_port -> 127.0.0.1:our_port, from
-    /proc/net/tcp; None when it cannot be told. Other users on this computer may not use the helper:
-    they could read the bridge's key from its command line, or see what is playing."""
-    want_local = f"0100007F:{peer_port:04X}"
-    want_remote = f"0100007F:{our_port:04X}"
+def raise_nofile_limit():
+    """Raise the soft RLIMIT_NOFILE to the hard limit (capped), so a flood of silent
+    connections cannot exhaust the usual systemd-user soft limit of 1024 quite so fast."""
     try:
-        with open("/proc/net/tcp", encoding="ascii") as f:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
+        if soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    except (OSError, ValueError):
+        pass
+
+
+def _tcp6_addr(addr: str) -> str:
+    """An IPv6 address as /proc/net/tcp6 writes it: four little-endian 32-bit words."""
+    raw = socket.inet_pton(socket.AF_INET6, addr)
+    return "".join(raw[i:i + 4][::-1].hex() for i in (0, 4, 8, 12)).upper()
+
+
+def peer_uid(peer_port: int, our_port: int, peer_ip: str = "127.0.0.1"):
+    """Unix user owning the loopback TCP socket peer_ip:peer_port -> peer_ip:our_port, from
+    /proc/net/tcp or /proc/net/tcp6; None when it cannot be told. Other users on this computer
+    may not use the helper: they could read the bridge's key from its command line, or see
+    what is playing."""
+    if peer_ip == "127.0.0.1":
+        path = "/proc/net/tcp"
+        local, remote = "0100007F", "0100007F"
+    elif peer_ip == "::1":
+        path = "/proc/net/tcp6"
+        local = remote = _tcp6_addr("::1")
+    else:
+        return None
+    want_local = f"{local}:{peer_port:04X}"
+    want_remote = f"{remote}:{our_port:04X}"
+    try:
+        with open(path, encoding="ascii") as f:
             next(f)
             for row in f:
                 cols = row.split()
@@ -196,8 +234,10 @@ class Request:
 
 
 async def read_request(reader):
+    # One wait for the whole head: a client dripping one byte at a time still gets
+    # only HEAD_TIMEOUT seconds in total, not per byte.
     try:
-        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HEAD_TIMEOUT)
     except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError):
         return None
     if len(head) > MAX_HEAD:
@@ -282,8 +322,20 @@ class Page:
                 await self.sock.send(text)
         except wsproto.WSClosed:
             pass
+        except Exception as exc:  # one bad message must not take down other pages
+            log.warning("page writer failed (%s: %s); closing that page", type(exc).__name__, exc)
         finally:
             await self.sock.close()
+
+    async def pinger(self):
+        """Ping every PAGE_PING_INTERVAL; the browser's automatic pong counts as activity,
+        so a page that only watches is not dropped by the idle timeout."""
+        try:
+            while not self.sock.closed:
+                await asyncio.sleep(PAGE_PING_INTERVAL)
+                await self.sock.ping()
+        except wsproto.WSClosed:
+            pass
 
 
 class Helper:
@@ -313,7 +365,11 @@ class Helper:
         self.pending = {}                       # bridge seq -> (page, page seq, action)
         self.loop = None
         self.server = None
+        self.servers = []
         self.static = {}
+        self._static_at = 0.0
+        self._pending = {}                     # connections still sending a request head
+        self._accept_log_at = 0.0
         self._timers = {}
         self._stopping = False
 
@@ -335,13 +391,68 @@ class Helper:
         if "/index.html" in files:
             files["/"] = files["/index.html"]
         self.static = files
+        self._static_at = time.monotonic()
+
+    def _on_loop_exception(self, loop, context):
+        # Under a connection flood asyncio reports every failed accept through here;
+        # one short line per ACCEPT_LOG_INTERVAL seconds is enough.
+        exc = context.get("exception")
+        if "accept" in str(context.get("message", "")).lower() or \
+                (isinstance(exc, OSError) and exc.errno in (errno.EMFILE, errno.ENFILE,
+                                                            errno.ENOBUFS, errno.ENOMEM)):
+            now = time.monotonic()
+            if now - self._accept_log_at >= ACCEPT_LOG_INTERVAL:
+                self._accept_log_at = now
+                log.warning("accept failed: %s", exc or context.get("message", ""))
+            return
+        loop.default_exception_handler(context)
+
+    async def _start_ipv6(self):
+        """Listen on [::1] too: browsers resolve localhost to ::1 first, so leaving it
+        free would let another local account serve a page at our trusted origin.
+        Returns None when this machine has no IPv6 loopback to take."""
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("::1", self.s.port))
+        except OSError as exc:
+            if sock is not None:
+                sock.close()
+            if exc.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                log.info("IPv6 loopback unavailable (%s); listening on IPv4 only",
+                         exc.strerror or exc)
+                return None
+            if exc.errno == errno.EADDRINUSE:
+                raise OSError(errno.EADDRINUSE,
+                              f"[::1]:{self.s.port} is already in use; refusing to start") from exc
+            raise
+        try:
+            return await asyncio.start_server(self.handle, sock=sock, limit=MAX_HEAD * 2)
+        except BaseException:
+            sock.close()
+            raise
 
     async def start(self):
         self.loop = asyncio.get_running_loop()
+        raise_nofile_limit()
+        self.loop.set_exception_handler(self._on_loop_exception)
         self.scan_static()
-        self.server = await asyncio.start_server(self.handle, "127.0.0.1", self.s.port, limit=MAX_HEAD * 2,
-                                                 reuse_address=True)
-        log.info("lovelylyrics %s on http://127.0.0.1:%d/", VERSION, self.s.port)
+        server6 = await self._start_ipv6()
+        try:
+            self.server = await asyncio.start_server(self.handle, "127.0.0.1", self.s.port,
+                                                     limit=MAX_HEAD * 2, reuse_address=True)
+        except BaseException:
+            if server6:
+                server6.close()
+            raise
+        self.servers = [s for s in (self.server, server6) if s]
+        if server6:
+            log.info("lovelylyrics %s on http://127.0.0.1:%d/ and http://[::1]:%d/",
+                     VERSION, self.s.port, self.s.port)
+        else:
+            log.info("lovelylyrics %s on http://127.0.0.1:%d/", VERSION, self.s.port)
         self.loop.create_task(self.run_bridge())
 
     async def stop(self):
@@ -355,8 +466,13 @@ class Helper:
                 self.bridge_proc.kill()
         for p in list(self.pages):
             await p.sock.close()
-        if self.server:
-            self.server.close()
+        for w in list(self._pending.values()):
+            try:
+                w.close()
+            except Exception:
+                pass
+        for srv in self.servers or ([self.server] if self.server else []):
+            srv.close()
 
     # -- the bridge process -----------------------------------------------------------------
 
@@ -527,7 +643,9 @@ class Helper:
                 "cover": cover,
             },
         }
-        return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
+        # ensure_ascii=True: provider text may hold lone surrogates ("\ud800"), which
+        # would raise UnicodeEncodeError when the page writer encodes this as UTF-8.
+        return json.dumps(out, ensure_ascii=True, separators=(",", ":"))
 
     # -- lyrics -----------------------------------------------------------------------------
 
@@ -575,8 +693,9 @@ class Helper:
         self.broadcast(self.lyric_msg())
 
     def lyric_msg(self):
+        # ensure_ascii=True as in page_tick: lyrics may hold lone surrogates.
         return json.dumps(self.lyric_view or {"type": "lyrics", "trackId": "", "status": "", "lines": [],
-                                              "final": True}, ensure_ascii=False, separators=(",", ":"))
+                                              "final": True}, ensure_ascii=True, separators=(",", ":"))
 
     def retry(self):
         if not self.tick.get("id"):
@@ -707,6 +826,7 @@ class Helper:
     async def serve_page(self, page):
         self.pages.add(page)
         writer = self.loop.create_task(page.writer())
+        pinger = self.loop.create_task(page.pinger())
         page.push(json.dumps({"type": "hello", "app": "lovelylyrics", "version": VERSION, "protocol": PROTOCOL}))
         self.send_state(page)
         try:
@@ -722,6 +842,7 @@ class Helper:
             self.pages.discard(page)
             await page.sock.close()
             writer.cancel()
+            pinger.cancel()
 
     # -- timers -----------------------------------------------------------------------------
 
@@ -737,20 +858,38 @@ class Helper:
     # -- connections ------------------------------------------------------------------------
 
     async def handle(self, reader, writer):
+        # Cap connections that have not finished their request head: a new one
+        # past the cap closes the oldest pending one (a silent flood then only
+        # ever strands itself, never a real page).
+        token = object()
+        self._pending[token] = writer
+        while len(self._pending) > MAX_PENDING:
+            oldest = next(iter(self._pending))
+            if oldest is token:
+                break
+            evicted = self._pending.pop(oldest, None)
+            if evicted is not None and evicted is not writer:
+                try:
+                    evicted.close()
+                except Exception:
+                    pass
         try:
-            await self._handle(reader, writer)
+            await self._handle(reader, writer, token)
         except Exception:
             log.exception("request failed")
         finally:
+            self._pending.pop(token, None)
             try:
                 writer.close()
             except Exception:
                 pass
 
-    async def _handle(self, reader, writer):
+    async def _handle(self, reader, writer, token=None):
         req = await read_request(reader)
+        self._pending.pop(token, None)  # the head is finished (or given up on) either way
         if not req:
-            writer.write(response(400, b"bad request\n"))
+            if not writer.is_closing():
+                writer.write(response(400, b"bad request\n"))
             return
         # DNS rebinding: a page from evil.example resolved to 127.0.0.1 still says Host: evil.example.
         if req.header("host").lower() not in self.s.hosts:
@@ -787,9 +926,9 @@ class Helper:
 
     def same_user(self, writer) -> bool:
         peer = writer.get_extra_info("peername")
-        if not peer or peer[0] != "127.0.0.1":
+        if not peer or peer[0] not in ("127.0.0.1", "::1"):
             return False
-        return peer_uid(peer[1], self.s.port) == os.getuid()
+        return peer_uid(peer[1], self.s.port, peer[0]) == os.getuid()
 
     async def upgrade_page(self, req, reader, writer):
         if not self.same_user(writer):
@@ -855,8 +994,8 @@ class Helper:
         if req.method not in ("GET", "HEAD"):
             return response(405, b"method not allowed\n", extra={"Allow": "GET, HEAD"})
         f = self.static.get(req.path)
-        if f is None:
-            self.scan_static()  # files added while running (development)
+        if f is None and time.monotonic() - self._static_at >= STATIC_RESCAN_INTERVAL:
+            self.scan_static()  # files added while running (development); at most every few seconds
             f = self.static.get(req.path)
         if f is None:
             return response(404, b"not found\n")
@@ -878,7 +1017,7 @@ async def amain(settings):
     try:
         await helper.start()
     except OSError as exc:
-        log.error("cannot listen on 127.0.0.1:%d: %s", settings.port, exc)
+        log.error("cannot listen on 127.0.0.1:%d / [::1]:%d: %s", settings.port, settings.port, exc)
         return 1
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

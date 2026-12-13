@@ -5,10 +5,21 @@ After=dbus.socket
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/env python3 @PREFIX@/lovelylyrics-helper
+ExecStart=/usr/bin/env python3 "@PREFIX@/lovelylyrics-helper"
 Restart=on-failure
 RestartSec=3
-# Loopback only, no new privileges, no odd syscalls; works in a user unit without extra setup.
+# Listens on loopback only (127.0.0.1 and ::1); it still needs outbound network access
+# to fetch lyrics from providers. Works in a user unit without extra setup.
+# No PrivateTmp: players put cover art in /tmp, and the helper needs to read it.
+UMask=0077
+ProtectSystem=strict
+ProtectHome=read-only
+# If config.json sets a different lyrics_dir or offsets_file, add those paths here too.
+ReadWritePaths=%h/.local/share/lovelylyrics %h/.cache/lovelylyrics
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+RestrictNamespaces=yes
+LimitNOFILE=4096
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes

@@ -64,6 +64,8 @@ class WebSocket:
     async def recv(self) -> str:
         """The next text message. Raises WSClosed when the connection is over."""
         parts, size, kind = [], 0, None
+        frames = 0        # data frames in the message being assembled
+        controls = 0      # ping/pong frames since the last data frame
         while True:
             try:
                 hdr = await asyncio.wait_for(self._exact(2), self.idle_timeout)
@@ -93,9 +95,17 @@ class WebSocket:
                 await self.close(1000)
                 raise WSClosed()
             if opcode == 0x9:
+                controls += 1
+                if controls > 64:
+                    await self.close(1008)
+                    raise WSClosed()
                 await self._send(0xA, data)
                 continue
             if opcode == 0xA:
+                controls += 1
+                if controls > 64:
+                    await self.close(1008)
+                    raise WSClosed()
                 continue
             if opcode in (0x1, 0x2):
                 if kind is not None:
@@ -104,6 +114,11 @@ class WebSocket:
                 kind = opcode
             elif opcode != 0x0 or kind is None:
                 await self.close(1002)
+                raise WSClosed()
+            frames += 1
+            controls = 0
+            if frames > 1024:  # many empty continuations must not grow parts forever
+                await self.close(1009)
                 raise WSClosed()
             parts.append(data)
             size += n
@@ -130,6 +145,9 @@ class WebSocket:
 
     async def send(self, text: str):
         await self._send(0x1, text.encode("utf-8"))
+
+    async def ping(self, payload: bytes = b""):
+        await self._send(0x9, payload)
 
     async def close(self, code: int = 1000):
         if self.closed:
