@@ -71,7 +71,16 @@ if [ "${1:-}" = "--no-start" ] || ! have_systemd; then
     echo "    $PREFIX/lovelylyrics-helper"
 else
     mkdir -p "$UNIT_DIR"
-    sed "s#@PREFIX@#$PREFIX#g" "$SCRIPT_DIR/packaging/lovelylyrics.service" > "$UNIT"
+    # The unit's ReadWritePaths must exist (0700) or the sandboxed service will not start;
+    # these are the folders the helper itself creates for saved lyrics, timings and cache.
+    install -d -m 0700 "$HOME/.local/share/lovelylyrics" "$HOME/.cache/lovelylyrics"
+    # The unit quotes the helper path (spaces), and systemd expands % specifiers in it:
+    # escape a literal % as %% for systemd, and \, & and the # delimiter for sed itself.
+    PREFIX_UNIT="${PREFIX//\\/\\\\}"
+    PREFIX_UNIT="${PREFIX_UNIT//&/\\&}"
+    PREFIX_UNIT="${PREFIX_UNIT//#/\\#}"
+    PREFIX_UNIT="${PREFIX_UNIT//%/%%}"
+    sed "s#@PREFIX@#$PREFIX_UNIT#g" "$SCRIPT_DIR/packaging/lovelylyrics.service" > "$UNIT"
     systemctl --user daemon-reload
     systemctl --user enable lovelylyrics.service >/dev/null
     systemctl --user restart lovelylyrics.service

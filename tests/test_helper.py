@@ -50,6 +50,86 @@ def free_port():
     return port
 
 
+def ipv6_loopback_available():
+    try:
+        s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            s.bind(("::1", 0))
+        finally:
+            s.close()
+        return True
+    except (OSError, AttributeError):
+        return False
+
+
+# A minimal stand-in for lyricBridge: connects back to /bridge/<key> (handed to it as
+# argv[1]), reports itself, then sends one tick whose embedded lyrics (info.text, the
+# xesam:asText path) contain a lone surrogate. json.dumps escapes it as \ud800 on the
+# wire, which the helper's json.loads turns back into a surrogate character.
+FAKE_BRIDGE_SCRIPT = r'''#!/usr/bin/env python3
+import base64
+import json
+import os
+import socket
+import struct
+import sys
+import urllib.parse
+
+url = urllib.parse.urlsplit(sys.argv[1])
+key = url.path.rsplit("/", 1)[-1]
+sock = socket.create_connection((url.hostname, url.port), timeout=10)
+wskey = base64.b64encode(b"0123456789abcdef").decode()
+sock.sendall(
+    f"GET {url.path} HTTP/1.1\r\nHost: {url.netloc}\r\nUpgrade: websocket\r\n"
+    f"Connection: Upgrade\r\nSec-WebSocket-Key: {wskey}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode("latin-1"))
+head = b""
+while not head.endswith(b"\r\n\r\n"):
+    chunk = sock.recv(1)
+    if not chunk:
+        break
+    head += chunk
+assert b" 101 " in head.split(b"\r\n")[0] + b" ", head
+
+
+def send_text(text):
+    payload = text.encode("utf-8")
+    n = len(payload)
+    if n < 126:
+        hdr = struct.pack("!BB", 0x81, 0x80 | n)
+    elif n <= 0xFFFF:
+        hdr = struct.pack("!BBH", 0x81, 0x80 | 126, n)
+    else:
+        hdr = struct.pack("!BBQ", 0x81, 0x80 | 127, n)
+    mask = os.urandom(4)
+    body = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+    sock.sendall(hdr + mask + body)
+
+
+def send_json(obj):
+    send_text(json.dumps(obj))
+
+
+send_json({"type": "pid", "key": f"bridge/{key}"})
+bad = chr(0xD800)
+send_json({
+    "type": "tick", "id": "bad-surrogate-1", "player": "org.mpris.MediaPlayer2.fake",
+    "info": {
+        "status": "Playing", "position": 0, "length": 200000000,
+        "title": "Bad Title", "artist": "Bad Artist", "artists": ["Bad Artist"],
+        "album": "", "cover": "", "url": "",
+        "text": "[00:01.00]Bad " + bad + " line\n[00:02.00]Second line\n[00:03.00]Third line\n",
+    },
+})
+sock.settimeout(1)
+try:
+    while sock.recv(4096):
+        pass
+except OSError:
+    pass
+'''
+
+
 def parse_head(data):
     """(status, {lower-name: value}, body) from a raw HTTP response."""
     head, _, body = data.partition(b"\r\n\r\n")
@@ -70,9 +150,9 @@ def build_request(port, path="/", host=None, headers=(), method="GET"):
     return "\r\n".join(lines).encode("latin-1")
 
 
-def raw_request(port, request, timeout=5.0):
+def raw_request(port, request, timeout=5.0, address="127.0.0.1"):
     """Send raw bytes, read until the server closes. Returns (status, headers, body, raw)."""
-    sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    sock = socket.create_connection((address, port), timeout=timeout)
     try:
         sock.settimeout(timeout)
         sock.sendall(request)
@@ -101,11 +181,11 @@ def ws_handshake_headers(port, path="/ws", origin=None, host=None):
 class WSClient:
     """A tiny hand-written WebSocket client (masked frames, like a browser)."""
 
-    def __init__(self, port, origin=None, host=None, path="/ws"):
+    def __init__(self, port, origin=None, host=None, path="/ws", address="127.0.0.1"):
         self.msgs = []
         self.cond = threading.Condition()
         self.closed = threading.Event()
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+        self.sock = socket.create_connection((address, port), timeout=10)
         req = ws_handshake_headers(port, path=path, origin=origin, host=host)
         self.sock.sendall(req)
         head = b""
@@ -308,8 +388,8 @@ class HelperProcess:
             self.port, build_request(self.port, path, host=host, headers=headers))
         return status, headers, body
 
-    def connect_page(self, host=None):
-        return WSClient(self.port, origin=self.origin, host=host)
+    def connect_page(self, host=None, address="127.0.0.1"):
+        return WSClient(self.port, origin=self.origin, host=host, address=address)
 
     def stop(self):
         if self.proc.poll() is None:
@@ -337,10 +417,33 @@ class SecurityTests(unittest.TestCase):
         self.addCleanup(self.helper.stop)
         self.port = self.helper.port
 
+    def run_helper_expect_failure(self, port, extra_args=()):
+        """Start a helper (same shape as HelperProcess) that must refuse to start.
+        Returns (exit code, stderr text)."""
+        tmp = Path(self.tmp.name)
+        env = dict(os.environ)
+        env["XDG_CACHE_HOME"] = str(tmp / "cache")
+        env["XDG_DATA_HOME"] = str(tmp / "data")
+        env["PYTHONUNBUFFERED"] = "1"
+        proc = subprocess.Popen(
+            [sys.executable, HELPER, "--port", str(port), "--no-save",
+             "--config", str(tmp / "no-such-config.json"), "--bridge", "/bin/false",
+             "--web-dir", str(tmp / "web"), "--lyrics-dir", str(tmp / "lyrics"),
+             "--offsets-file", str(tmp / "offsets.json"), *extra_args],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE, text=True)
+        try:
+            _, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            _, err = proc.communicate()
+            self.fail(f"helper on port {port} started instead of refusing: {err!r}")
+        return proc.returncode, err
+
     # 1. Origin allow-list on /ws ------------------------------------------------
     def test_ws_refused_origins(self):
         bad = [None, "https://evil.example", "null", f"http://127.0.0.1:{free_port()}",
-               "http://localhost:1", ""]
+               "http://localhost:1", "", "http://evil.example", "http://lyrics.example"]
         for origin in bad:
             with self.subTest(origin=origin):
                 status, _, body, raw = raw_request(
@@ -360,6 +463,49 @@ class SecurityTests(unittest.TestCase):
                     self.assertEqual(hello["app"], "lovelylyrics")
                 finally:
                     client.close()
+
+    def test_http_public_origin_refused_at_startup(self):
+        # http://loopback is fine (see accepted origins above), http://public is not
+        # a valid allowed_origins entry at all.
+        rc, err = self.run_helper_expect_failure(
+            free_port(), extra_args=("--allow-origin", "http://evil.example"))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("not an origin", err)
+
+    # 1b. IPv6 loopback ---------------------------------------------------------------
+    @unittest.skipUnless(ipv6_loopback_available(), "no IPv6 loopback on this machine")
+    def test_ipv6_loopback_listener_and_ws_same_user(self):
+        status, _, body, _ = raw_request(
+            self.port, build_request(self.port, "/", host=f"localhost:{self.port}"),
+            address="::1")
+        self.assertEqual(status, 200)
+        self.assertIn(b"test index page", body)
+        # The same-user check over ::1 (via /proc/net/tcp6): allowed Origin succeeds.
+        client = self.helper.connect_page(address="::1")
+        try:
+            self.assertEqual(client.status, 101)
+            self.assertEqual(client.wait(lambda m: m.get("type") == "hello")["app"],
+                             "lovelylyrics")
+        finally:
+            client.close()
+
+    @unittest.skipUnless(ipv6_loopback_available(), "no IPv6 loopback on this machine")
+    def test_helper_refuses_to_start_when_ipv6_loopback_taken(self):
+        port = free_port()
+        occupier = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            occupier.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            occupier.bind(("::1", port))
+            occupier.listen(1)
+        except OSError as exc:
+            occupier.close()
+            self.skipTest(f"cannot occupy [::1]:{port}: {exc}")
+        try:
+            rc, err = self.run_helper_expect_failure(port)
+        finally:
+            occupier.close()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("::1", err)
 
     # 2. Host check (DNS rebinding) ------------------------------------------------
     def test_bad_host_refused_on_static_ws_and_cover(self):
@@ -500,6 +646,85 @@ class SecurityTests(unittest.TestCase):
             with self.subTest(path=path):
                 status, _, _ = self.helper.get(path)
                 self.assertEqual(status, 404)
+
+    # 8. Connection flood: silent clients cannot lock everyone else out ----------------
+    def test_pending_connection_cap_still_answers_normal_request(self):
+        silent = []
+        try:
+            for _ in range(70):
+                silent.append(socket.create_connection(("127.0.0.1", self.port), timeout=5))
+            time.sleep(0.5)  # let the helper accept them and evict the oldest pending ones
+            started = time.monotonic()
+            status, _, body = self.helper.get("/")
+            elapsed = time.monotonic() - started
+            self.assertEqual(status, 200)
+            self.assertIn(b"test index page", body)
+            self.assertLess(elapsed, 5, f"normal request took {elapsed:.1f}s behind silent clients")
+        finally:
+            for s in silent:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    # 9. Lone surrogates in lyrics -------------------------------------------------------
+    def test_lyrics_with_lone_surrogate_keep_page_connected(self):
+        sub = Path(self.tmp.name) / "surrogate"
+        sub.mkdir(exist_ok=True)
+        bridge = sub / "fake_bridge.py"
+        bridge.write_text(FAKE_BRIDGE_SCRIPT, encoding="utf-8")
+        bridge.chmod(0o755)
+        helper = HelperProcess(str(sub), bridge=str(bridge))
+        self.addCleanup(helper.stop)
+        client = helper.connect_page()
+        self.addCleanup(client.close)
+        bad = chr(0xD800)
+
+        def has_bad_line(m):
+            if m.get("type") != "lyrics" or m.get("status") != "found":
+                return False
+            for line in m.get("lines") or []:
+                text = line.get("line", "") if isinstance(line, dict) else str(line)
+                if bad in text:
+                    return True
+            return False
+
+        client.wait(has_bad_line)
+        self.assertFalse(client.closed.is_set(), "page was disconnected by surrogate lyrics")
+        since = client.mark()
+        client.send_json({"cmd": "sync"})
+        client.wait(lambda m: m.get("type") == "status", since=since)
+        self.assertFalse(client.closed.is_set())
+
+    # 10. WebSocket fragmentation / control-frame caps ------------------------------------
+    def test_ws_fragment_cap_closes_connection(self):
+        client = self.helper.connect_page()
+        self.addCleanup(client.close)
+        client.wait(lambda m: m.get("type") == "hello")
+        client.send_frame(b"", opcode=0x1, fin=False)
+        try:
+            for _ in range(1100):
+                client.send_frame(b"", opcode=0x0, fin=False)
+        except OSError:
+            pass
+        self.assertTrue(client.wait_for_close(10), "1100 fragments did not close the connection")
+        closes = [m.get("_close") for m in client.msgs if isinstance(m, dict)]
+        self.assertTrue(any(c in (1008, 1009) for c in closes), f"close codes: {closes}")
+        self.assertEqual(self.helper.get("/")[0], 200)
+
+    def test_ws_control_frame_cap_closes_connection(self):
+        client = self.helper.connect_page()
+        self.addCleanup(client.close)
+        client.wait(lambda m: m.get("type") == "hello")
+        try:
+            for _ in range(70):
+                client.send_frame(b"", opcode=0x9)
+        except OSError:
+            pass
+        self.assertTrue(client.wait_for_close(10), "70 pings in a row did not close the connection")
+        closes = [m.get("_close") for m in client.msgs if isinstance(m, dict)]
+        self.assertIn(1008, closes)
+        self.assertEqual(self.helper.get("/")[0], 200)
 
 
 # ---- Integration (private bus) -----------------------------------------------------------

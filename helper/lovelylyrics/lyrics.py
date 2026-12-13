@@ -38,6 +38,15 @@ class Lyrics:
         """save_dir "" means: do not keep lyrics (a cache folder is used instead)."""
         self.save_dir = save_dir
         self.offsets_file = offsets_file or DEFAULT_OFFSETS_FILE
+        # Our own folders hold the user's lyrics and timings: private from the start.
+        for d in (data_home(), cache_home(), cache_home() / "lyrics",
+                  Path(save_dir) if save_dir else None, Path(self.offsets_file).parent):
+            if d is None:
+                continue
+            try:
+                d.mkdir(parents=True, exist_ok=True, mode=0o700)
+            except OSError:
+                pass
         self.health = fetch.Health(cache_home() / "providers.json")
         self._job = None
 

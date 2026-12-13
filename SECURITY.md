@@ -5,9 +5,18 @@ browsers let pages open connections to `127.0.0.1`. These are the rules it follo
 
 ## Listening
 
-- It binds to `127.0.0.1` only, never to `0.0.0.0` or a network interface. Other computers cannot reach it.
+- It binds to the loopback addresses only: `127.0.0.1` and `[::1]` on the same port, never to
+  `0.0.0.0`, `::`, or a network interface. Other computers cannot reach it. Binding `[::1]` too
+  matters because browsers resolve `localhost` to `::1` first: without it, another local account
+  could listen on `[::1]` and serve its own page at the trusted `http://localhost:<port>` origin.
+  If `[::1]` is already taken the helper refuses to start; if the machine has no IPv6 loopback
+  at all it carries on with IPv4 only (then nobody else can take `::1` either).
 - Connections to `/ws` and `/bridge/…` must come from your own Unix user. The helper reads the owner
-  of the other end from `/proc/net/tcp`, so other accounts on a shared computer are refused.
+  of the other end from `/proc/net/tcp` (or `/proc/net/tcp6` for connections that arrive over
+  `::1`), so other accounts on a shared computer are refused.
+- A flood of half-open requests cannot lock everyone else out: at most 64 connections may still
+  be sending their request head at once (a new one past 64 closes the oldest pending one), the
+  whole head has a 5 second deadline, and the helper raises its file-descriptor limit at startup.
 
 ## Which pages may talk to it
 
@@ -16,9 +25,11 @@ browsers let pages open connections to `127.0.0.1`. These are the rules it follo
   `Host: evil.example` and gets 403.
 - **Origin allow list.** The page WebSocket (`/ws`) needs an `Origin` header from the list:
   `http://127.0.0.1:<port>`, `http://localhost:<port>`, plus whatever you add to `allowed_origins`
-  in `~/.config/lovelylyrics/config.json`. A missing Origin, `null`, or any other site gets 403
-  before the helper sends anything, so a page that is not allowed learns nothing about what is
-  playing and cannot press any button.
+  in `~/.config/lovelylyrics/config.json`. Entries in `allowed_origins` must be `https://…`;
+  plain `http://` origins are refused unless the host is a loopback name (`127.0.0.1`, `localhost`,
+  `[::1]`), so a public site cannot be allowed over unencrypted http by mistake. A missing Origin,
+  `null`, or any other site gets 403 before the helper sends anything, so a page that is not allowed
+  learns nothing about what is playing and cannot press any button.
 - **No CORS on anything that matters.** Only cover images answer with
   `Access-Control-Allow-Origin`, only to allowed origins, and only at an unguessable per-run
   address (`/cover/<random token>/…`) that pages learn over the checked WebSocket.
@@ -35,7 +46,7 @@ field is checked:
 | --- | --- | --- |
 | `play`, `pause`, `next`, `previous` | that exact word | the word, and the player name **from the bridge's own last report** (never from the page) |
 | `seek` | a number | an integer clamped to `0 … song length` |
-| `offset` | an integer and the current track id | clamped to ±30 s, saved under the current song's artist and title as the player reported them |
+| `offset` | an integer and a track id | clamped to ±30 s, saved under that track's artist and title as the player reported them. Any of the last 32 track ids the helper has seen is accepted — deliberately: a timing fix made just as the song changes is saved (under the song it was made for) instead of being lost |
 | `retry` | nothing else | a new lyric search for the current song |
 | `sync` | nothing else | the current state is sent again |
 
