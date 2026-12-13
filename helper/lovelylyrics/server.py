@@ -1,0 +1,850 @@
+"""lovelylyrics helper: tells a web page what this computer is playing, with the lyrics.
+
+One loopback port serves three things:
+  /             the web app (static files from web/)
+  /ws           WebSocket for pages, only from allowed origins
+  /bridge/KEY   WebSocket for the lyricBridge child (ilovelyrics' MPRIS bridge), KEY is secret
+  /cover/TOKEN/N  the cover of the current song when the player gave a local file
+
+Security model (see SECURITY.md): any web site the user visits can try to reach this port, so
+  * we listen on 127.0.0.1 only,
+  * every request must name us in Host (stops DNS rebinding),
+  * /ws needs an Origin from the allow list; nothing is sent before that check,
+  * page messages are parsed as JSON, checked field by field, and only a fixed command word and a
+    clamped integer ever reach the bridge; the player name comes from the bridge itself,
+  * file paths (lyrics folder, covers, .lrc files) come from the helper's settings and the MPRIS
+    metadata, never from a page.
+"""
+import argparse
+import asyncio
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import signal
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+from . import ws as wsproto
+from .lyrics import DEFAULT_LYRICS_DIR, DEFAULT_OFFSETS_FILE, OFFSET_LIMIT_MS, Lyrics
+
+log = logging.getLogger("lovelylyrics")
+
+VERSION = "0.1.0"
+DEFAULT_PORT = 47523
+PROTOCOL = 1
+MAX_PAGES = 16
+PAGE_MAX_MESSAGE = 16 * 1024
+BRIDGE_MAX_MESSAGE = 8 * 1024 * 1024
+MAX_HEAD = 8 * 1024
+COVER_MAX_BYTES = 15 * 1024 * 1024
+COVER_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+               ".gif": "image/gif", ".bmp": "image/bmp", ".avif": "image/avif"}
+PAGE_COMMANDS = {"play", "pause", "next", "previous", "seek"}
+PLAYER_NAME_RE = re.compile(r"^org\.mpris\.MediaPlayer2\.[A-Za-z0-9_.\-]{1,200}$")
+PLAYERS_PREF_RE = re.compile(r"^[A-Za-z0-9_.\-, ]{0,500}$")
+SEQ_RE = re.compile(r"^[A-Za-z0-9_\-]{1,24}$")
+ORIGIN_RE = re.compile(r"^(https?)://([a-z0-9.\-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+# ---- Settings -------------------------------------------------------------------------------
+
+def config_home() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "lovelylyrics"
+
+
+def normalize_origin(value: str) -> str:
+    """Lower-cased scheme://host[:port] with default ports dropped, or "" when it is not one."""
+    v = (value or "").strip().rstrip("/").lower()
+    m = ORIGIN_RE.match(v)
+    if not m:
+        return ""
+    scheme, host, port = m.groups()
+    if port and int(port) > 65535:
+        return ""
+    if port and int(port) == (443 if scheme == "https" else 80):
+        port = None
+    return f"{scheme}://{host}" + (f":{port}" if port else "")
+
+
+class Settings:
+    def __init__(self, port=DEFAULT_PORT, players="", allowed_origins=(), save_lyrics=True, lyrics_dir="",
+                 offsets_file="", bridge="", web_dir=""):
+        self.port = int(port)
+        if not 1 <= self.port <= 65535:
+            raise ValueError("port must be 1..65535")
+        if not PLAYERS_PREF_RE.match(players or ""):
+            raise ValueError("players: only letters, digits, '.', '_', '-', ',' and spaces")
+        self.players = players or ""
+        self.extra_origins = []
+        for o in allowed_origins or ():
+            n = normalize_origin(o)
+            if not n:
+                raise ValueError(f"not an origin: {o!r} (want https://host[:port])")
+            self.extra_origins.append(n)
+        self.save_lyrics = bool(save_lyrics)
+        self.lyrics_dir = lyrics_dir or DEFAULT_LYRICS_DIR
+        self.offsets_file = offsets_file or DEFAULT_OFFSETS_FILE
+        self.bridge = bridge or find_bridge()
+        self.web_dir = Path(web_dir or find_web_dir()).resolve()
+
+    @property
+    def hosts(self):
+        return {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+
+    @property
+    def origins(self):
+        return {f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}", *self.extra_origins}
+
+
+def find_bridge() -> str:
+    for p in (Path(__file__).resolve().parent.parent / "lyricBridge", REPO_ROOT / "build" / "lyricBridge"):
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return shutil.which("lovelylyrics-bridge") or str(REPO_ROOT / "build" / "lyricBridge")
+
+
+def find_web_dir() -> str:
+    for p in (Path(__file__).resolve().parent.parent / "web", REPO_ROOT / "web"):
+        if (p / "index.html").is_file():
+            return str(p)
+    return str(REPO_ROOT / "web")
+
+
+def load_settings(argv=None) -> Settings:
+    ap = argparse.ArgumentParser(prog="lovelylyrics-helper", description="Live lyrics for the web, from MPRIS.")
+    ap.add_argument("--config", default=str(config_home() / "config.json"))
+    ap.add_argument("--port", type=int)
+    ap.add_argument("--players", help="preferred players, in order, e.g. 'spotify,vlc'")
+    ap.add_argument("--allow-origin", action="append", default=None,
+                    help="also accept pages from this origin (repeatable), e.g. https://lyrics.example")
+    ap.add_argument("--no-save", action="store_true", help="do not keep lyrics on disk")
+    ap.add_argument("--lyrics-dir")
+    ap.add_argument("--offsets-file")
+    ap.add_argument("--bridge", help="path of the lyricBridge program")
+    ap.add_argument("--web-dir")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO, format="%(levelname)s %(message)s")
+
+    cfg = {}
+    try:
+        cfg = json.loads(Path(a.config).read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict):
+            raise ValueError("the config must be a JSON object")
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        ap.error(f"{a.config}: {exc}")
+
+    def pick(cli, key, default):
+        return cli if cli is not None else cfg.get(key, default)
+
+    try:
+        return Settings(
+            port=pick(a.port, "port", DEFAULT_PORT),
+            players=pick(a.players, "players", ""),
+            allowed_origins=(cfg.get("allowed_origins") or []) + (a.allow_origin or []),
+            save_lyrics=False if a.no_save else cfg.get("save_lyrics", True),
+            lyrics_dir=pick(a.lyrics_dir, "lyrics_dir", ""),
+            offsets_file=pick(a.offsets_file, "offsets_file", ""),
+            bridge=pick(a.bridge, "bridge", ""),
+            web_dir=pick(a.web_dir, "web_dir", ""),
+        )
+    except (ValueError, TypeError) as exc:
+        ap.error(str(exc))
+
+
+# ---- HTTP -----------------------------------------------------------------------------------
+
+class Request:
+    def __init__(self, method, target, headers):
+        self.method = method
+        self.target = target
+        self.path = urllib.parse.urlsplit(target).path
+        self.headers = headers  # lower-case name -> value; names given twice are refused earlier
+
+    def header(self, name, default=""):
+        return self.headers.get(name, default)
+
+
+async def read_request(reader):
+    try:
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 10)
+    except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError):
+        return None
+    if len(head) > MAX_HEAD:
+        return None
+    try:
+        text = head.decode("latin-1")
+    except UnicodeDecodeError:
+        return None
+    lines = text.split("\r\n")
+    parts = lines[0].split(" ")
+    if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
+        return None
+    headers = {}
+    for line in lines[1:]:
+        if not line:
+            continue
+        name, sep, value = line.partition(":")
+        name = name.strip().lower()
+        if not sep or not name or " " in name:
+            return None
+        if name in headers:
+            if name in ("host", "origin", "upgrade", "sec-websocket-key", "content-length"):
+                return None  # ambiguous: refuse rather than guess which one counts
+            headers[name] += ", " + value.strip()
+        else:
+            headers[name] = value.strip()
+    return Request(parts[0], parts[1], headers)
+
+
+STATUS_TEXT = {200: "OK", 304: "Not Modified", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
+               405: "Method Not Allowed", 426: "Upgrade Required", 503: "Service Unavailable"}
+
+
+def response(status, body=b"", ctype="text/plain; charset=utf-8", extra=None):
+    hdrs = {
+        "Content-Type": ctype,
+        "Content-Length": str(len(body)),
+        "Cache-Control": "no-cache",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Connection": "close",
+    }
+    hdrs.update(extra or {})
+    head = f"HTTP/1.1 {status} {STATUS_TEXT.get(status, 'Error')}\r\n" + "".join(f"{k}: {v}\r\n" for k, v in hdrs.items())
+    return head.encode("latin-1") + b"\r\n" + body
+
+
+# ---- The helper -----------------------------------------------------------------------------
+
+class Page:
+    """One connected web page."""
+
+    def __init__(self, sock, origin):
+        self.sock = sock
+        self.origin = origin
+        self.queue = asyncio.Queue(maxsize=64)
+        self.tokens = 30.0
+        self.stamp = time.monotonic()
+        self.strikes = 0
+
+    def allow(self) -> bool:
+        now = time.monotonic()
+        self.tokens = min(30.0, self.tokens + (now - self.stamp) * 15)
+        self.stamp = now
+        if self.tokens >= 1:
+            self.tokens -= 1
+            return True
+        self.strikes += 1
+        return False
+
+    def push(self, text):
+        try:
+            self.queue.put_nowait(text)
+        except asyncio.QueueFull:
+            asyncio.ensure_future(self.sock.close())  # too slow to keep up: drop it
+
+    async def writer(self):
+        try:
+            while not self.sock.closed:
+                text = await self.queue.get()
+                await self.sock.send(text)
+        except wsproto.WSClosed:
+            pass
+        finally:
+            await self.sock.close()
+
+
+class Helper:
+    def __init__(self, settings: Settings):
+        self.s = settings
+        self.key = secrets.token_urlsafe(24)
+        self.cover_token = secrets.token_urlsafe(18)
+        self.lyrics = Lyrics(settings.lyrics_dir if settings.save_lyrics else "", settings.offsets_file)
+        self.pages = set()
+        self.bridge_sock = None
+        self.bridge_proc = None
+        self.bridge_state = "starting"  # starting | ok | missing | failing
+        self.bridge_failures = 0
+        self.tick = {"type": "tick", "id": ""}   # last state from the bridge (raw, with url/text)
+        self.song_key = ""
+        self.lyric_view = None                  # what the pages show for lyrics
+        self.lyric_token = 0
+        self.fetch_dur_ms = 0
+        self.skip = []
+        self.offline_retries = 0
+        self.offset = {"trackId": "", "ms": 0}
+        self.cover_serial = 0
+        self.cover_file = ""
+        self.seq = 0
+        self.pending = {}                       # bridge seq -> (page, page seq, action)
+        self.loop = None
+        self.server = None
+        self.static = {}
+        self._timers = {}
+        self._stopping = False
+
+    # -- startup ----------------------------------------------------------------------------
+
+    def scan_static(self):
+        files = {}
+        root = self.s.web_dir
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            for f in filenames:
+                if f.startswith("."):
+                    continue
+                full = Path(dirpath, f).resolve()
+                if root not in full.parents:
+                    continue  # a symlink pointing out of the web folder
+                url = "/" + full.relative_to(root).as_posix()
+                files[url] = full
+        if "/index.html" in files:
+            files["/"] = files["/index.html"]
+        self.static = files
+
+    async def start(self):
+        self.loop = asyncio.get_running_loop()
+        self.scan_static()
+        self.server = await asyncio.start_server(self.handle, "127.0.0.1", self.s.port, limit=MAX_HEAD * 2,
+                                                 reuse_address=True)
+        log.info("lovelylyrics %s on http://127.0.0.1:%d/", VERSION, self.s.port)
+        self.loop.create_task(self.run_bridge())
+
+    async def stop(self):
+        self._stopping = True
+        self.lyrics.cancel()
+        if self.bridge_proc and self.bridge_proc.returncode is None:
+            self.bridge_proc.terminate()
+            try:
+                await asyncio.wait_for(self.bridge_proc.wait(), 3)
+            except asyncio.TimeoutError:
+                self.bridge_proc.kill()
+        for p in list(self.pages):
+            await p.sock.close()
+        if self.server:
+            self.server.close()
+
+    # -- the bridge process -----------------------------------------------------------------
+
+    def set_bridge_state(self, state):
+        if state != self.bridge_state:
+            self.bridge_state = state
+            self.broadcast(self.status_msg())
+
+    async def run_bridge(self):
+        while not self._stopping:
+            if not (os.path.isfile(self.s.bridge) and os.access(self.s.bridge, os.X_OK)):
+                log.error("lyricBridge not found at %s (run install.sh, or pass --bridge)", self.s.bridge)
+                self.set_bridge_state("missing")
+                await asyncio.sleep(10)
+                continue
+            url = f"ws://127.0.0.1:{self.s.port}/bridge/{self.key}"
+            started = time.monotonic()
+            try:
+                self.bridge_proc = await asyncio.create_subprocess_exec(
+                    self.s.bridge, url, self.s.players, stdin=asyncio.subprocess.DEVNULL)
+                code = await self.bridge_proc.wait()
+            except OSError as exc:
+                code = f"could not start: {exc}"
+            if self._stopping:
+                return
+            if time.monotonic() - started > 30:
+                self.bridge_failures = 0
+            self.bridge_failures += 1
+            delay = min(30, 2 ** (self.bridge_failures - 1))
+            log.warning("lyricBridge exited (%s); again in %ds", code, delay)
+            if self.bridge_failures >= 3:
+                self.set_bridge_state("failing")
+            await asyncio.sleep(delay)
+
+    async def serve_bridge(self, sock):
+        try:
+            first = json.loads(await asyncio.wait_for(sock.recv(), 5))
+            if not isinstance(first, dict) or first.get("type") != "pid" or \
+                    not hmac.compare_digest(str(first.get("key", "")).encode(), f"bridge/{self.key}".encode()):
+                # (the bridge sends back the whole path of the URL it was started with)
+                return
+        except (asyncio.TimeoutError, wsproto.WSClosed, ValueError):
+            return
+        if self.bridge_sock:
+            await self.bridge_sock.close()
+        self.bridge_sock = sock
+        self.set_bridge_state("ok")
+        try:
+            while True:
+                try:
+                    msg = json.loads(await sock.recv())
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("type") == "tick":
+                    self.on_tick(msg)
+                elif msg.get("type") == "cmd_result":
+                    self.on_cmd_result(msg)
+        except wsproto.WSClosed:
+            pass
+        finally:
+            if self.bridge_sock is sock:
+                self.bridge_sock = None
+                if not self._stopping:
+                    self.set_bridge_state("starting")
+                    for seq in list(self.pending):
+                        self.on_cmd_result({"seq": seq, "ok": False, "error": "the helper lost the player bridge"})
+
+    def send_bridge(self, obj) -> bool:
+        if not self.bridge_sock:
+            return False
+        self.loop.create_task(self._send_bridge(json.dumps(obj, separators=(",", ":"))))
+        return True
+
+    async def _send_bridge(self, text):
+        try:
+            if self.bridge_sock:
+                await self.bridge_sock.send(text)
+        except wsproto.WSClosed:
+            pass
+
+    # -- state from the bridge ---------------------------------------------------------------
+
+    @staticmethod
+    def info_of(tick):
+        return tick.get("info") if isinstance(tick.get("info"), dict) else {}
+
+    def key_of(self, tick):
+        info = self.info_of(tick)
+        artists = info.get("artists") if isinstance(info.get("artists"), list) else []
+        return "|".join([str(tick.get("id", "")), str(info.get("title", ""))] + [str(a) for a in artists])
+
+    def on_tick(self, msg):
+        old_cover = str(self.info_of(self.tick).get("cover", ""))
+        self.tick = msg
+        info = self.info_of(msg)
+        cover = str(info.get("cover", ""))
+        if cover != old_cover:
+            self.cover_serial += 1
+            self.cover_file = self.local_cover(cover)
+        key = self.key_of(msg)
+        if key != self.song_key:
+            self.song_key = key
+            self.skip = []
+            self.offline_retries = 0
+            self.lyric_token += 1
+            self.lyrics.cancel()
+            self.cancel_timer("offline")
+            tid = str(msg.get("id", ""))
+            self.lyric_view = {"type": "lyrics", "trackId": tid, "status": "getting" if tid else "",
+                               "lines": [], "origin": "", "provider": "", "final": not tid}
+            self.later("fetch", 0.12, self.start_fetch)
+            self.load_offset()
+            self.broadcast(self.page_tick())
+            self.broadcast(self.lyric_msg())
+            return
+        dur = int(info.get("length") or 0) // 1_000_000
+        if msg.get("id") and abs(dur - self.fetch_dur_ms) > 5000 and self.lyric_view and \
+                self.lyric_view["status"] != "found":
+            self.later("fetch", 0.12, self.start_fetch)  # some players learn the length a bit later
+        self.broadcast(self.page_tick())
+
+    @staticmethod
+    def local_cover(cover):
+        if not cover.startswith("file://"):
+            return ""
+        path = urllib.parse.unquote(urllib.parse.urlsplit(cover).path)
+        return path if Path(path).suffix.lower() in COVER_TYPES else ""
+
+    def page_tick(self):
+        """What a page may know: no file paths, no URLs of local files, no embedded tags."""
+        t = self.tick
+        if not t.get("id"):
+            return json.dumps({"type": "tick", "id": ""})
+        info = self.info_of(t)
+        cover = str(info.get("cover", ""))
+        if self.cover_file:
+            cover = f"/cover/{self.cover_token}/{self.cover_serial}"
+        elif not re.match(r"^(https://|http://|data:image/)", cover):
+            cover = ""
+        artists = info.get("artists") if isinstance(info.get("artists"), list) else []
+        out = {
+            "type": "tick",
+            "id": str(t.get("id", "")),
+            "player": str(t.get("player", "")),
+            "info": {
+                "status": str(info.get("status", "Stopped")),
+                "position": int(info.get("position") or 0),
+                "length": int(info.get("length") or 0),
+                "title": str(info.get("title", "")),
+                "artist": str(info.get("artist", "")),
+                "artists": [str(a) for a in artists],
+                "album": str(info.get("album", "")),
+                "cover": cover,
+            },
+        }
+        return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
+
+    # -- lyrics -----------------------------------------------------------------------------
+
+    def start_fetch(self, force=False):
+        self.cancel_timer("offline")
+        tick = self.tick
+        info = self.info_of(tick)
+        if not tick.get("id") or not info.get("title"):
+            self.lyrics.cancel()
+            return
+        self.lyric_token += 1
+        token = self.lyric_token
+        tid = str(tick["id"])
+        self.fetch_dur_ms = int(info.get("length") or 0) // 1_000_000
+        if not self.lyric_view or not self.lyric_view["lines"]:
+            self.lyric_view = dict(self.lyric_view or {}, type="lyrics", trackId=tid, status="getting", lines=[],
+                                   final=False)
+            self.broadcast(self.lyric_msg())
+
+        def emit(msg):  # worker thread
+            self.loop.call_soon_threadsafe(self.on_lyrics, token, tid, msg)
+
+        self.lyrics.start(dict(info), emit, force=force, skip=self.skip)
+
+    def on_lyrics(self, token, tid, msg):
+        if token != self.lyric_token or tid != str(self.tick.get("id", "")):
+            return
+        view = self.lyric_view
+        if msg.get("status") == "found" and isinstance(msg.get("lines"), list):
+            view.update(status="found", lines=msg["lines"], origin=str(msg.get("origin", "")),
+                        provider=str(msg.get("provider", "")))
+            if msg.get("final") and view["provider"] in self.skip:
+                self.skip = []  # been through all of them: start over next time
+            if isinstance(msg.get("offsetMs"), int):
+                self.offset = {"trackId": tid, "ms": msg["offsetMs"]}
+                self.broadcast(self.offset_msg())
+        elif not view["lines"]:
+            view["status"] = "offline" if msg.get("status") == "offline" else "missing"
+        view["final"] = bool(msg.get("final"))
+        if view["final"] and msg.get("status") == "offline":
+            self.later("offline", min(60, 5 * 2 ** self.offline_retries), self.start_fetch)
+            self.offline_retries += 1
+        elif view["final"]:
+            self.offline_retries = 0
+        self.broadcast(self.lyric_msg())
+
+    def lyric_msg(self):
+        return json.dumps(self.lyric_view or {"type": "lyrics", "trackId": "", "status": "", "lines": [],
+                                              "final": True}, ensure_ascii=False, separators=(",", ":"))
+
+    def retry(self):
+        if not self.tick.get("id"):
+            return
+        view = self.lyric_view or {}
+        if view.get("lines") and view.get("provider") and view["provider"] not in self.skip:
+            self.skip.append(view["provider"])
+        self.start_fetch(force=True)
+
+    # -- per-song timing --------------------------------------------------------------------
+
+    def offset_msg(self):
+        return json.dumps(dict(self.offset, type="offset"))
+
+    def song_names(self):
+        info = self.info_of(self.tick)
+        artist = str(info.get("artist") or ", ".join(str(a) for a in info.get("artists") or []))
+        return artist, str(info.get("title", ""))
+
+    def load_offset(self):
+        tid = str(self.tick.get("id", ""))
+        artist, title = self.song_names()
+        self.offset = {"trackId": tid, "ms": 0}
+        if not tid or not title:
+            self.broadcast(self.offset_msg())
+            return
+
+        async def run():
+            try:
+                ms = await self.loop.run_in_executor(None, self.lyrics.get_offset, artist, title)
+            except Exception as exc:
+                log.warning("could not read the saved timing: %s", exc)
+                ms = 0
+            if str(self.tick.get("id", "")) == tid and self.offset["trackId"] == tid:
+                self.offset = {"trackId": tid, "ms": ms}
+                self.broadcast(self.offset_msg())
+        self.loop.create_task(run())
+
+    def set_offset(self, track_id, ms):
+        tid = str(self.tick.get("id", ""))
+        if not tid or track_id != tid:
+            return
+        artist, title = self.song_names()
+        ms = max(-OFFSET_LIMIT_MS, min(OFFSET_LIMIT_MS, ms))
+        self.offset = {"trackId": tid, "ms": ms}
+        self.broadcast(self.offset_msg())
+
+        async def run():
+            try:
+                await self.loop.run_in_executor(None, self.lyrics.set_offset, artist, title, ms)
+            except Exception as exc:
+                log.warning("could not save the timing: %s", exc)
+        self.loop.create_task(run())
+
+    # -- commands from pages -----------------------------------------------------------------
+
+    def on_page_message(self, page, text):
+        try:
+            msg = json.loads(text)
+        except ValueError:
+            return
+        if not isinstance(msg, dict):
+            return
+        cmd = msg.get("cmd")
+        if cmd in PAGE_COMMANDS:
+            self.page_command(page, cmd, msg)
+        elif cmd == "retry":
+            self.retry()
+        elif cmd == "offset":
+            ms = msg.get("ms")
+            if isinstance(ms, int) and not isinstance(ms, bool) and isinstance(msg.get("trackId"), str):
+                self.set_offset(msg["trackId"], ms)
+        elif cmd == "sync":
+            self.send_state(page)
+
+    def page_command(self, page, cmd, msg):
+        seq = msg.get("seq")
+        seq = seq if isinstance(seq, str) and SEQ_RE.match(seq) else ""
+        player = str(self.tick.get("player", ""))
+        want = msg.get("player")
+        if not self.tick.get("id") or not PLAYER_NAME_RE.match(player) or (want is not None and want != player):
+            page.push(json.dumps({"type": "cmd_result", "action": cmd, "seq": seq, "ok": False,
+                                  "error": "the player is gone"}))
+            return
+        pos = 0
+        if cmd == "seek":
+            raw = msg.get("posMs")
+            if not isinstance(raw, (int, float)) or isinstance(raw, bool) or raw != raw:
+                return
+            length_ms = int(self.info_of(self.tick).get("length") or 0) // 1_000_000
+            pos = int(max(0, min(raw, length_ms if length_ms > 0 else 24 * 3600 * 1000)))
+        self.seq += 1
+        bseq = str(self.seq)
+        self.pending[bseq] = (page, seq, cmd)
+        while len(self.pending) > 64:
+            self.pending.pop(next(iter(self.pending)))
+        # Built here from checked values only: the bridge's JSON reader is minimal.
+        if not self.send_bridge({"cmd": cmd, "player": player, "posMs": pos, "seq": bseq}):
+            self.on_cmd_result({"seq": bseq, "ok": False, "error": "the player bridge is not running"})
+
+    def on_cmd_result(self, msg):
+        entry = self.pending.pop(str(msg.get("seq", "")), None)
+        if not entry:
+            return
+        page, seq, action = entry
+        if page in self.pages:
+            page.push(json.dumps({"type": "cmd_result", "action": action, "seq": seq, "ok": bool(msg.get("ok")),
+                                  "error": str(msg.get("error", ""))[:200]}))
+
+    # -- pages ------------------------------------------------------------------------------
+
+    def status_msg(self):
+        return json.dumps({"type": "status", "bridge": self.bridge_state})
+
+    def send_state(self, page):
+        page.push(self.status_msg())
+        page.push(self.page_tick())
+        page.push(self.lyric_msg())
+        page.push(self.offset_msg())
+
+    def broadcast(self, text):
+        for p in list(self.pages):
+            p.push(text)
+
+    async def serve_page(self, page):
+        self.pages.add(page)
+        writer = self.loop.create_task(page.writer())
+        page.push(json.dumps({"type": "hello", "app": "lovelylyrics", "version": VERSION, "protocol": PROTOCOL}))
+        self.send_state(page)
+        try:
+            while not page.sock.closed:
+                text = await page.sock.recv()
+                if page.allow():
+                    self.on_page_message(page, text)
+                elif page.strikes > 100:
+                    break
+        except wsproto.WSClosed:
+            pass
+        finally:
+            self.pages.discard(page)
+            await page.sock.close()
+            writer.cancel()
+
+    # -- timers -----------------------------------------------------------------------------
+
+    def later(self, name, delay, fn):
+        self.cancel_timer(name)
+        self._timers[name] = self.loop.call_later(delay, fn)
+
+    def cancel_timer(self, name):
+        t = self._timers.pop(name, None)
+        if t:
+            t.cancel()
+
+    # -- connections ------------------------------------------------------------------------
+
+    async def handle(self, reader, writer):
+        try:
+            await self._handle(reader, writer)
+        except Exception:
+            log.exception("request failed")
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def _handle(self, reader, writer):
+        req = await read_request(reader)
+        if not req:
+            writer.write(response(400, b"bad request\n"))
+            return
+        # DNS rebinding: a page from evil.example resolved to 127.0.0.1 still says Host: evil.example.
+        if req.header("host").lower() not in self.s.hosts:
+            writer.write(response(403, b"wrong host\n"))
+            return
+        path = req.path
+        if path == "/ws":
+            await self.upgrade_page(req, reader, writer)
+        elif path.startswith("/bridge/"):
+            await self.upgrade_bridge(req, reader, writer)
+        elif path.startswith("/cover/"):
+            writer.write(self.cover_response(req))
+        else:
+            writer.write(self.static_response(req))
+        try:
+            await asyncio.wait_for(writer.drain(), 10)
+        except (asyncio.TimeoutError, ConnectionError):
+            pass
+
+    def handshake_error(self, req):
+        if req.method != "GET":
+            return 405
+        if req.header("upgrade").lower() != "websocket" or \
+                "upgrade" not in [t.strip().lower() for t in req.header("connection").split(",")]:
+            return 426
+        if req.header("sec-websocket-version") != "13" or not wsproto.valid_client_key(req.header("sec-websocket-key")):
+            return 400
+        return 0
+
+    def accept(self, req, writer):
+        writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Accept: {wsproto.accept_key(req.header('sec-websocket-key'))}\r\n\r\n")
+                     .encode("ascii"))
+
+    async def upgrade_page(self, req, reader, writer):
+        err = self.handshake_error(req)
+        if err:
+            writer.write(response(err, b"websocket only\n"))
+            return
+        origin = normalize_origin(req.header("origin"))
+        if not origin or origin not in self.s.origins:
+            log.warning("refused a page from origin %r", req.header("origin")[:100])
+            writer.write(response(403, b"origin not allowed\n"))
+            return
+        if len(self.pages) >= MAX_PAGES:
+            writer.write(response(503, b"too many pages\n"))
+            return
+        self.accept(req, writer)
+        await writer.drain()
+        await self.serve_page(Page(wsproto.WebSocket(reader, writer, PAGE_MAX_MESSAGE, idle_timeout=600), origin))
+
+    async def upgrade_bridge(self, req, reader, writer):
+        given = req.path[len("/bridge/"):]
+        # The bridge is a program, not a browser: anything with an Origin is a web page trying.
+        if req.header("origin") or not hmac.compare_digest(given.encode(), self.key.encode()):
+            writer.write(response(403, b"forbidden\n"))
+            return
+        err = self.handshake_error(req)
+        if err:
+            writer.write(response(err, b"websocket only\n"))
+            return
+        self.accept(req, writer)
+        await writer.drain()
+        await self.serve_bridge(wsproto.WebSocket(reader, writer, BRIDGE_MAX_MESSAGE, idle_timeout=10 ** 9))
+
+    def cover_response(self, req):
+        parts = req.path.split("/")
+        if req.method not in ("GET", "HEAD") or len(parts) != 4 or \
+                not hmac.compare_digest(parts[2].encode(), self.cover_token.encode()) or not self.cover_file:
+            return response(404, b"not found\n")
+        path = Path(self.cover_file)
+        try:
+            st = path.stat()
+            if not path.is_file() or st.st_size > COVER_MAX_BYTES:
+                return response(404, b"not found\n")
+            body = path.read_bytes()
+        except OSError:
+            return response(404, b"not found\n")
+        extra = {"Cache-Control": "private, max-age=3600", "Cross-Origin-Resource-Policy": "cross-origin"}
+        origin = normalize_origin(req.header("origin"))
+        if origin and origin in self.s.origins:
+            extra.update({"Access-Control-Allow-Origin": origin, "Vary": "Origin"})
+        return response(200, b"" if req.method == "HEAD" else body, COVER_TYPES[path.suffix.lower()], extra)
+
+    def csp(self):
+        p = self.s.port
+        return ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: http: data: blob:; "
+                f"connect-src 'self' ws://127.0.0.1:{p} ws://localhost:{p}; font-src 'self'; object-src 'none'; "
+                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+    def static_response(self, req):
+        if req.method not in ("GET", "HEAD"):
+            return response(405, b"method not allowed\n", extra={"Allow": "GET, HEAD"})
+        f = self.static.get(req.path)
+        if f is None:
+            self.scan_static()  # files added while running (development)
+            f = self.static.get(req.path)
+        if f is None:
+            return response(404, b"not found\n")
+        try:
+            body = f.read_bytes()
+        except OSError:
+            return response(404, b"not found\n")
+        ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+            ctype += "; charset=utf-8"
+        if f.suffix == ".js" or f.suffix == ".mjs":
+            ctype = "text/javascript; charset=utf-8"
+        extra = {"Content-Security-Policy": self.csp(), "X-Frame-Options": "DENY"}
+        return response(200, b"" if req.method == "HEAD" else body, ctype, extra)
+
+
+async def amain(settings):
+    helper = Helper(settings)
+    try:
+        await helper.start()
+    except OSError as exc:
+        log.error("cannot listen on 127.0.0.1:%d: %s", settings.port, exc)
+        return 1
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    await stop.wait()
+    await helper.stop()
+    return 0
+
+
+def main(argv=None):
+    settings = load_settings(argv)
+    return asyncio.run(amain(settings))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

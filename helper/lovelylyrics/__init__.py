@@ -1,0 +1,1 @@
+"""lovelylyrics desktop helper (Linux)."""
