@@ -422,6 +422,15 @@ class MacMediaSource:
 
     name = "macos"
 
+    # The helper may also hand a source its emit function after construction (media.py).
+    @property
+    def emit(self):
+        return self._emit
+
+    @emit.setter
+    def emit(self, fn):
+        self._emit = fn
+
     def __init__(self, emit: Callable[[Dict[str, Any]], None], players: str = "",
                  *, cache_dir: Any = None, poll_interval: float = 1.0,
                  os_timeout: float = 3.0, confirm_timeout: float = 2.8,
