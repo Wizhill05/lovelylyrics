@@ -11,4 +11,6 @@ if not exist "%LYL_MARK%" endlocal & exit /b %LYL_RC%
 rem "lyly uninstall" ran: Python has exited now, so its files can be deleted, and this one too.
 rmdir /s /q "%LYL_APP%" 2>nul
 del /f /q "%LYL_MARK%" 2>nul
-(goto) 2>/dev/null & del /f /q "%~f0"
+rem Both commands run from this one already-read line, so cmd never reads the deleted file again.
+endlocal & del /f /q "%~f0" & exit /b 0
+
