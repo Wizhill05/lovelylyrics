@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "lovelylyrics"
 include(":app")
+include(":testplayer")

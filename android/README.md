@@ -15,3 +15,7 @@ The debug APK lands at `android/app/build/outputs/apk/debug/app-debug.apk`.
 Permission note: on first launch the app asks for Android "notification
 access" (`MediaListener`). Nothing is read from your notifications — it is
 only how Android lets the app see which song is playing.
+
+Credits: the app's native screens and icon use the Carlito font (© 2010-2013 tyPoland
+Lukasz Dziedzic, SIL Open Font License 1.1, bundled unmodified in
+`app/src/main/res/font/`; licence text in `app/src/main/res/raw/carlito_ofl.txt`).

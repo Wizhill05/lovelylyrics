@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Carlito (SIL OFL 1.1, see res/raw/carlito_ofl.txt): metric-compatible with Calibri, the
+     Brat theme's font in web/css/app.css. Files are unmodified upstream TTFs. -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android">
+    <font android:fontStyle="normal" android:fontWeight="400" android:font="@font/carlito_regular" />
+    <font android:fontStyle="normal" android:fontWeight="700" android:font="@font/carlito_bold" />
+</font-family>

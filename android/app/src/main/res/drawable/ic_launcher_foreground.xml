@@ -1,17 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Black music note on the lime adaptive-icon background (from web/icon.svg's palette). -->
+<!-- lovelylyrics mark: a lowercase "ly" in Carlito (OFL), stretched 1.18x tall like the Brat theme,
+     centred on the 108dp adaptive-icon canvas and kept well inside the 66dp safe zone.
+     The thin round-joined stroke softens the glyph corners. Also used as the themed (monochrome) icon. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <group
-        android:scaleX="1.5"
-        android:scaleY="1.5"
-        android:translateX="-6"
-        android:translateY="-6">
-        <path
-            android:fillColor="#000000"
-            android:pathData="M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55c-2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4V7h4V3h-6z" />
-    </group>
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/lyly_ink"
+        android:strokeColor="@color/lyly_ink"
+        android:strokeWidth="0.9"
+        android:strokeLineJoin="round"
+        android:pathData="M45.88 35V65.84H42.64V35ZM56.1 72.09Q55.95 72.52 55.7 72.76Q55.45 73 54.97 73H52.57L55.65 64.58L48.78 44.63H51.57Q52 44.63 52.22 44.87Q52.44 45.11 52.55 45.41L56.74 58.68Q56.89 59.14 57.02 59.6Q57.16 60.05 57.25 60.51Q57.36 60.03 57.5 59.56Q57.64 59.1 57.79 58.64L61.85 45.41Q61.96 45.09 62.22 44.86Q62.47 44.63 62.79 44.63H65.36Z" />
 </vector>

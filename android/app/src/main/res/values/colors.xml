@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- The Brat palette from web/css/app.css: flat lime, black ink. -->
     <color name="ic_launcher_background">#8ace00</color>
+    <color name="lyly_lime">#8ace00</color>
+    <color name="lyly_ink">#000000</color>
+    <!-- rgba(0,0,0,.62): .brat-status text -->
+    <color name="lyly_ink_muted">#9E000000</color>
+    <!-- rgba(0,0,0,.10) / rgba(0,0,0,.13): light-theme chip fill and line -->
+    <color name="lyly_chip_fill">#1A000000</color>
+    <color name="lyly_chip_line">#21000000</color>
+    <!-- pressed ripple on the lime pills -->
+    <color name="lyly_ripple_on_ink">#4D8ACE00</color>
+    <color name="lyly_ripple_on_lime">#26000000</color>
 </resources>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Text of the native screens in Screens.kt (onboarding, loading, error). -->
+<resources>
+    <string name="onboard_line">one switch, then lyrics</string>
+    <string name="onboard_explain">Android calls this <b>notification access</b>. lovelylyrics only reads which song is playing and where it is — never your notifications.</string>
+    <string name="onboard_allow">Allow access</string>
+    <string name="onboard_allow_a11y">Allow access. Opens Android settings.</string>
+    <string name="onboard_step_1">Tap <b>Allow access</b></string>
+    <string name="onboard_step_2">Find <b>lovelylyrics</b> in the list</string>
+    <string name="onboard_step_3">Turn it on, then come back</string>
+    <string name="onboard_steps_a11y">Step %1$d of 3: %2$s</string>
+
+    <string name="loading_default">starting lovelylyrics…</string>
+    <string name="loading_slow">The first start sets things up. It can take up to 20 seconds.</string>
+
+    <string name="error_line">something went wrong</string>
+    <string name="error_hint">Try again usually fixes it. If it keeps happening, copy the details and add them to a bug report.</string>
+    <string name="error_details_label">Details</string>
+    <string name="error_retry">Try again</string>
+    <string name="error_copy">Copy details</string>
+    <string name="error_copied">Copied</string>
+    <string name="error_clip_label">lovelylyrics error</string>
+</resources>
