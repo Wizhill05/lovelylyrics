@@ -126,7 +126,7 @@ irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1 | 
   local checkout instead (used by CI and for development; run `./install.sh` inside a checkout and it
   uses that checkout automatically). `LYL_VERSION=<tag>` picks a release. `LYL_DOWNLOAD=<url>` downloads the archive from that exact URL
   instead of GitHub (used to test from a private server before the repo is public, e.g.
-  `$env:LYL_DOWNLOAD='http://100.122.152.101:8099/lovelylyrics/lovelylyrics.zip'; irm http://100.122.152.101:8099/lovelylyrics/install.ps1 | iex`).
+  `$env:LYL_DOWNLOAD='http://my-test-server:8099/lovelylyrics.zip'; irm http://my-test-server:8099/install.ps1 | iex`).
   `tools/make_archive.py` (Part C) builds `dist/lovelylyrics.tar.gz` and `dist/lovelylyrics.zip` from a
   checkout (adding any prebuilt bridges found in `build/`), for CI and for that test.
 - Python:
