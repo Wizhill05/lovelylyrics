@@ -358,6 +358,7 @@ class Helper:
         self.skip = []
         self.offline_retries = 0
         self.offset = {"trackId": "", "ms": 0}
+        self.offset_by_user = ""                # track whose timing a page changed: stored values lose
         self.recent = {}                        # track id -> (artist, title), for late timing saves
         self.cover_serial = 0
         self.cover_file = ""
@@ -679,7 +680,7 @@ class Helper:
                         provider=str(msg.get("provider", "")))
             if msg.get("final") and view["provider"] in self.skip:
                 self.skip = []  # been through all of them: start over next time
-            if isinstance(msg.get("offsetMs"), int):
+            if isinstance(msg.get("offsetMs"), int) and self.offset_by_user != tid:
                 self.offset = {"trackId": tid, "ms": msg["offsetMs"]}
                 self.broadcast(self.offset_msg())
         elif not view["lines"]:
@@ -719,6 +720,7 @@ class Helper:
         tid = str(self.tick.get("id", ""))
         artist, title = self.song_names()
         self.offset = {"trackId": tid, "ms": 0}
+        self.offset_by_user = ""
         if not tid or not title:
             self.broadcast(self.offset_msg())
             return
@@ -729,7 +731,8 @@ class Helper:
             except Exception as exc:
                 log.warning("could not read the saved timing: %s", exc)
                 ms = 0
-            if str(self.tick.get("id", "")) == tid and self.offset["trackId"] == tid:
+            # Not if a page changed the timing while this was being read.
+            if str(self.tick.get("id", "")) == tid and self.offset["trackId"] == tid and self.offset_by_user != tid:
                 self.offset = {"trackId": tid, "ms": ms}
                 self.broadcast(self.offset_msg())
         self.loop.create_task(run())
@@ -743,6 +746,7 @@ class Helper:
         artist, title = names
         ms = max(-OFFSET_LIMIT_MS, min(OFFSET_LIMIT_MS, ms))
         if track_id == str(self.tick.get("id", "")):
+            self.offset_by_user = track_id
             self.offset = {"trackId": track_id, "ms": ms}
             self.broadcast(self.offset_msg())
 
