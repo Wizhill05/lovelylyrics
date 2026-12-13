@@ -1,5 +1,4 @@
-// Page settings, kept in this browser (localStorage). Nothing here reaches the helper except the
-// helper port, which only picks the address to connect to.
+// Page settings, kept in this browser (localStorage). Nothing here reaches the helper.
 
 const KEY = "lovelylyrics.settings.v1";
 
@@ -8,7 +7,6 @@ export const DEFAULTS = {
     maxFps: 60,               // frame cap; 0 = every frame
     profanityFilter: "none",  // none | partial | full
     globalOffsetMs: 0,        // added to every song (per-song fixes are kept by the helper)
-    helperPort: 47523,        // used when this page is not served by the helper itself
     wordLowRes: false,        // Word theme: render at reduced resolution
     showTransport: true,      // song, seek bar and play/pause while the mouse moves
 };
@@ -26,7 +24,6 @@ function clean(key, value) {
         const n = Number(value);
         if (!Number.isFinite(n)) return def;
         if (key === "maxFps") return Math.max(0, Math.min(240, Math.round(n)));
-        if (key === "helperPort") return n >= 1024 && n <= 65535 ? Math.round(n) : def;
         if (key === "globalOffsetMs") return Math.max(-5000, Math.min(5000, Math.round(n)));
         return n;
     }

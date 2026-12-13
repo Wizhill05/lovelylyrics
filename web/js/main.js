@@ -2,7 +2,7 @@
 // theme. A port of ilovelyrics' CinemaWindow.qml (GPL-3.0); the themes live in themes/.
 
 import { Backend, formatOffset, formatTimeNs } from "./backend.js";
-import { Connection, servedByHelper } from "./connection.js";
+import { Connection } from "./connection.js";
 import { Settings } from "./settings.js";
 import { THEMES, loadTheme } from "./themes/index.js";
 import { SyncPanel } from "./panels/sync.js";
@@ -13,7 +13,7 @@ const SEC = 1e9;
 
 const settings = new Settings();
 const backend = new Backend(settings);
-const conn = new Connection(backend, settings);
+const conn = new Connection(backend);
 
 const stage = $("stage");
 let theme = null;
@@ -358,19 +358,8 @@ setTheme(settings.get("theme"));
 updateTransport();
 wake();
 
-if (servedByHelper()) {
-    conn.start();
-} else {
-    // A public page may reach this computer only after the user asks for it.
-    const card = $("connect");
-    card.hidden = false;
-    $("connect-port").value = String(settings.get("helperPort"));
-    $("connect-go").addEventListener("click", () => {
-        settings.set("helperPort", Number($("connect-port").value));
-        card.hidden = true;
-        conn.start();
-    });
-}
+// The helper serves this page itself, so connect straight to its own origin.
+conn.start();
 
 // For tests and debugging in the console.
 window.lovelylyrics = { backend, settings, conn, get theme() { return theme; }, get fps() { return fpsEstimate; } };

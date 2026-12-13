@@ -208,16 +208,6 @@ body.no-track .transport .t-seek, body.no-track .transport .t-buttons { visibili
     text-align: center;
 }
 
-/* ---- connect card (page not served by the helper) -------------------------------------- */
-
-.connect { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; z-index: 40; background: #07090d; color: #fff; }
-.connect-card { max-width: 440px; }
-.connect h1 { font-size: 28px; margin: 0 0 12px; }
-.connect p { line-height: 1.5; opacity: 0.8; }
-.connect label { display: block; margin: 18px 0; font-size: 13px; }
-.connect input { margin-left: 8px; width: 90px; padding: 6px 8px; border-radius: 8px; border: 1px solid #444; background: #111; color: #fff; }
-.connect button { padding: 10px 18px; border-radius: 20px; border: 0; background: #8ace00; color: #000; font-weight: 700; cursor: pointer; }
-
 /* ---- panels (timing, settings) --------------------------------------------------------- */
 
 .panel {

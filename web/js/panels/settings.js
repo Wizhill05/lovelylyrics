@@ -1,8 +1,7 @@
-// Settings kept in this browser. Lyric folders and allowed sites are the helper's settings
-// (~/.config/lovelylyrics/config.json), on purpose: a page never decides file paths.
+// Settings kept in this browser. Lyric folders are the helper's settings
+// (config.json), on purpose: a page never decides file paths.
 
 import { formatOffset } from "../backend.js";
-import { servedByHelper } from "../connection.js";
 
 function el(tag, cls, text) {
     const e = document.createElement(tag);
@@ -35,7 +34,6 @@ export class SettingsPanel {
         this.number("Timing for all songs (ms, + = earlier)", "globalOffsetMs", -5000, 5000, 10);
         this.check("Song and controls while the mouse moves", "showTransport");
         this.check("Word theme: lower resolution (faster)", "wordLowRes");
-        if (!servedByHelper()) this.number("Helper port", "helperPort", 1024, 65535, 1);
 
         this.info = el("p", "hint");
         root.append(this.info);
@@ -100,7 +98,7 @@ export class SettingsPanel {
                     + (b.hasWordSync ? "word by word." : "line by line."));
             }
             if (b.trackOffsetMs) parts.push(`This song: ${formatOffset(b.trackOffsetMs)}.`);
-            if (b.player) parts.push(`Player: ${b.player.replace("org.mpris.MediaPlayer2.", "")}.`);
+            if (b.player) parts.push(`Player: ${b.player.replace(/^org\.mpris\.MediaPlayer2\./, "").replace(/^(win|mac):/, "")}.`);
         }
         this.info.textContent = parts.join(" ");
     }
