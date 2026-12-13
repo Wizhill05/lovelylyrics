@@ -2,6 +2,7 @@
 
 export const THEMES = [
     { id: "brat", label: "Brat", sublabel: "Minimal: the current word only", load: () => import("./brat.js") },
+    { id: "chalk", label: "Chalk", sublabel: "Hand-drawn words that act", load: () => import("./chalk.js") },
 ];
 
 export async function loadTheme(id) {

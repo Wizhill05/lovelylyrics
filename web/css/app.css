@@ -299,3 +299,8 @@ body.no-track .transport .t-seek, body.no-track .transport .t-buttons { visibili
 .sync-nudges { justify-content: center; }
 /* A panel takes the transport's place at the bottom. */
 body:has(.panel:not([hidden])) .transport { opacity: 0; pointer-events: none; }
+
+/* ---- canvas themes ------------------------------------------------------------------- */
+
+.theme-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.theme-chalk { background: #000; }

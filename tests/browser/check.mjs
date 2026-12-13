@@ -85,8 +85,9 @@ try {
         worstPos = Math.max(worstPos, Math.abs((a + b2) / 2 - truth));
         await sleep(200);
     }
-    // The bridge (ilovelyrics) re-anchors only when a reading is > 40 ms ahead of its clock.
-    check("page position matches the player's", worstPos < 80, `worst ${worstPos.toFixed(1)} ms`);
+    // The bridge (ilovelyrics) re-anchors only when a reading is > 40 ms ahead of its clock, and the
+    // Python fake player answers slowly while starting: this catches real drift (0.1 s and more).
+    check("page position matches the player's", worstPos < 120, `worst ${worstPos.toFixed(1)} ms`);
 
     // ---- Brat ---------------------------------------------------------------------------------
     if (themes[0] === "brat") {
@@ -184,6 +185,13 @@ try {
     await waitFor(page, () => document.getElementById("t-title").textContent.startsWith("<img"));
     const pwned = await page.evaluate(() => Boolean(window.pwned) || document.querySelectorAll("img[src='x']").length > 0);
     check("song titles are never inserted as HTML", !pwned);
+
+    // The reset above was saved after the song had already changed: it must still count.
+    control({ set: { title: "Made Up Song", url: `file://${outDir}/music/song.mp3`, position_ms: 3000 } });
+    await waitFor(page, () => document.getElementById("t-title").textContent === "Made Up Song");
+    await sleep(800);
+    const back = await page.evaluate(() => window.lovelylyrics.backend.trackOffsetMs);
+    check("a timing change saved just as the song changed is kept", back === 0, `offset ${back}`);
 
     const cspErrors = consoleErrors.filter((e) => /Content Security Policy|Refused to/.test(e));
     check("no CSP violations", cspErrors.length === 0, cspErrors.slice(0, 2).join(" | "));

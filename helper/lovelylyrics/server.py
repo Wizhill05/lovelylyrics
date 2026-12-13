@@ -306,6 +306,7 @@ class Helper:
         self.skip = []
         self.offline_retries = 0
         self.offset = {"trackId": "", "ms": 0}
+        self.recent = {}                        # track id -> (artist, title), for late timing saves
         self.cover_serial = 0
         self.cover_file = ""
         self.seq = 0
@@ -458,6 +459,10 @@ class Helper:
         if cover != old_cover:
             self.cover_serial += 1
             self.cover_file = self.local_cover(cover)
+        if msg.get("id"):
+            self.recent[str(msg["id"])] = self.song_names()
+            while len(self.recent) > 32:
+                self.recent.pop(next(iter(self.recent)))
         key = self.key_of(msg)
         if key != self.song_key:
             self.song_key = key
@@ -611,13 +616,16 @@ class Helper:
         self.loop.create_task(run())
 
     def set_offset(self, track_id, ms):
-        tid = str(self.tick.get("id", ""))
-        if not tid or track_id != tid:
+        # A page saves a little after the last change, so the song may have moved on by then:
+        # the save still belongs to the song it was made for.
+        names = self.recent.get(track_id)
+        if not names or not names[1]:
             return
-        artist, title = self.song_names()
+        artist, title = names
         ms = max(-OFFSET_LIMIT_MS, min(OFFSET_LIMIT_MS, ms))
-        self.offset = {"trackId": tid, "ms": ms}
-        self.broadcast(self.offset_msg())
+        if track_id == str(self.tick.get("id", "")):
+            self.offset = {"trackId": track_id, "ms": ms}
+            self.broadcast(self.offset_msg())
 
         async def run():
             try:
