@@ -162,6 +162,26 @@ def load_settings(argv=None) -> Settings:
         ap.error(str(exc))
 
 
+# ---- Who is on the other end -----------------------------------------------------------------
+
+def peer_uid(peer_port: int, our_port: int):
+    """Unix user owning the loopback TCP socket 127.0.0.1:peer_port -> 127.0.0.1:our_port, from
+    /proc/net/tcp; None when it cannot be told. Other users on this computer may not use the helper:
+    they could read the bridge's key from its command line, or see what is playing."""
+    want_local = f"0100007F:{peer_port:04X}"
+    want_remote = f"0100007F:{our_port:04X}"
+    try:
+        with open("/proc/net/tcp", encoding="ascii") as f:
+            next(f)
+            for row in f:
+                cols = row.split()
+                if len(cols) > 7 and cols[1] == want_local and cols[2] == want_remote:
+                    return int(cols[7])
+    except (OSError, ValueError, StopIteration):
+        pass
+    return None
+
+
 # ---- HTTP -----------------------------------------------------------------------------------
 
 class Request:
@@ -278,6 +298,7 @@ class Helper:
         self.bridge_state = "starting"  # starting | ok | missing | failing
         self.bridge_failures = 0
         self.tick = {"type": "tick", "id": ""}   # last state from the bridge (raw, with url/text)
+        self.tick_at = time.monotonic()          # when it arrived
         self.song_key = ""
         self.lyric_view = None                  # what the pages show for lyrics
         self.lyric_token = 0
@@ -431,6 +452,7 @@ class Helper:
     def on_tick(self, msg):
         old_cover = str(self.info_of(self.tick).get("cover", ""))
         self.tick = msg
+        self.tick_at = time.monotonic()
         info = self.info_of(msg)
         cover = str(info.get("cover", ""))
         if cover != old_cover:
@@ -477,14 +499,22 @@ class Helper:
         elif not re.match(r"^(https://|http://|data:image/)", cover):
             cover = ""
         artists = info.get("artists") if isinstance(info.get("artists"), list) else []
+        # The bridge only reports changes, so a page that connects later must get the position of
+        # now, not of the last report.
+        position = int(info.get("position") or 0)
+        length = int(info.get("length") or 0)
+        if info.get("status") == "Playing":
+            position += int((time.monotonic() - self.tick_at) * 1e9)
+            if length > 0:
+                position = min(position, length)
         out = {
             "type": "tick",
             "id": str(t.get("id", "")),
             "player": str(t.get("player", "")),
             "info": {
                 "status": str(info.get("status", "Stopped")),
-                "position": int(info.get("position") or 0),
-                "length": int(info.get("length") or 0),
+                "position": position,
+                "length": length,
                 "title": str(info.get("title", "")),
                 "artist": str(info.get("artist", "")),
                 "artists": [str(a) for a in artists],
@@ -747,7 +777,16 @@ class Helper:
                       f"Sec-WebSocket-Accept: {wsproto.accept_key(req.header('sec-websocket-key'))}\r\n\r\n")
                      .encode("ascii"))
 
+    def same_user(self, writer) -> bool:
+        peer = writer.get_extra_info("peername")
+        if not peer or peer[0] != "127.0.0.1":
+            return False
+        return peer_uid(peer[1], self.s.port) == os.getuid()
+
     async def upgrade_page(self, req, reader, writer):
+        if not self.same_user(writer):
+            writer.write(response(403, b"other user\n"))
+            return
         err = self.handshake_error(req)
         if err:
             writer.write(response(err, b"websocket only\n"))
@@ -767,7 +806,8 @@ class Helper:
     async def upgrade_bridge(self, req, reader, writer):
         given = req.path[len("/bridge/"):]
         # The bridge is a program, not a browser: anything with an Origin is a web page trying.
-        if req.header("origin") or not hmac.compare_digest(given.encode(), self.key.encode()):
+        if req.header("origin") or not hmac.compare_digest(given.encode(), self.key.encode()) or \
+                not self.same_user(writer):
             writer.write(response(403, b"forbidden\n"))
             return
         err = self.handshake_error(req)
