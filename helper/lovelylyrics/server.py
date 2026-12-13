@@ -2,15 +2,17 @@
 
 One loopback port serves three things:
   /             the web app (static files from web/)
-  /ws           WebSocket for pages, only from allowed origins
-  /bridge/KEY   WebSocket for the lyricBridge child (ilovelyrics' MPRIS bridge), KEY is secret
+  /ws           WebSocket for pages, only from one of this helper's own two origins
+  /bridge/KEY   WebSocket for the lyricBridge child (ilovelyrics' MPRIS bridge, Linux only),
+                KEY is secret; returns 404 where a media source runs in-process
   /cover/TOKEN/N  the cover of the current song when the player gave a local file
 
 Security model (see SECURITY.md): any web site the user visits can try to reach this port, so
   * we listen on the loopback addresses only (127.0.0.1 and ::1, so another local account
     cannot take ::1 and serve a page at the trusted localhost origin),
   * every request must name us in Host (stops DNS rebinding),
-  * /ws needs an Origin from the allow list; nothing is sent before that check,
+  * /ws needs an Origin of exactly http://127.0.0.1:<port> or http://localhost:<port>;
+    nothing is sent before that check,
   * page messages are parsed as JSON, checked field by field, and only a fixed command word and a
     clamped integer ever reach the bridge; the player name comes from the bridge itself,
   * file paths (lyrics folder, covers, .lrc files) come from the helper's settings and the MPRIS
@@ -20,27 +22,36 @@ import argparse
 import asyncio
 import errno
 import hmac
+import ipaddress
 import json
 import logging
 import mimetypes
 import os
 import re
-import resource
 import secrets
 import shutil
 import signal
 import socket
+import struct
+import subprocess
 import sys
 import time
 import urllib.parse
 from pathlib import Path
 
+try:  # Unix only; Windows raises its own limits another way
+    import resource
+except ImportError:  # pragma: no cover - Windows
+    resource = None
+
+from . import paths
 from . import ws as wsproto
 from .lyrics import DEFAULT_LYRICS_DIR, DEFAULT_OFFSETS_FILE, OFFSET_LIMIT_MS, Lyrics
+from .media import MediaSource, pick_source  # noqa: F401  (MediaSource re-exported for sources/tests)
 
 log = logging.getLogger("lovelylyrics")
 
-VERSION = "0.1.0"
+VERSION = paths.app_version()
 DEFAULT_PORT = 47523
 PROTOCOL = 1
 MAX_PAGES = 16
@@ -56,37 +67,17 @@ COVER_MAX_BYTES = 15 * 1024 * 1024
 COVER_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
                ".gif": "image/gif", ".bmp": "image/bmp", ".avif": "image/avif"}
 PAGE_COMMANDS = {"play", "pause", "next", "previous", "seek"}
-PLAYER_NAME_RE = re.compile(r"^org\.mpris\.MediaPlayer2\.[A-Za-z0-9_.\-]{1,200}$")
+PLAYER_NAME_RE = re.compile(
+    r"^(org\.mpris\.MediaPlayer2\.[A-Za-z0-9_.\-]{1,200}|win:[A-Za-z0-9_.!\-]{1,200}|mac:(spotify|music))$")
 PLAYERS_PREF_RE = re.compile(r"^[A-Za-z0-9_.\-, ]{0,500}$")
 SEQ_RE = re.compile(r"^[A-Za-z0-9_\-]{1,24}$")
-ORIGIN_RE = re.compile(r"^(https?)://([a-z0-9.\-]+|\[[0-9a-f:]+\])(?::(\d{1,5}))?$")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 # ---- Settings -------------------------------------------------------------------------------
 
-def config_home() -> Path:
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "lovelylyrics"
-
-
-def normalize_origin(value: str) -> str:
-    """Lower-cased scheme://host[:port] with default ports dropped, or "" when it is not one."""
-    v = (value or "").strip().rstrip("/").lower()
-    m = ORIGIN_RE.match(v)
-    if not m:
-        return ""
-    scheme, host, port = m.groups()
-    if scheme == "http" and host not in ("127.0.0.1", "localhost", "[::1]"):
-        return ""  # plain http is refused for public sites; https only there
-    if port and int(port) > 65535:
-        return ""
-    if port and int(port) == (443 if scheme == "https" else 80):
-        port = None
-    return f"{scheme}://{host}" + (f":{port}" if port else "")
-
-
 class Settings:
-    def __init__(self, port=DEFAULT_PORT, players="", allowed_origins=(), save_lyrics=True, lyrics_dir="",
+    def __init__(self, port=DEFAULT_PORT, players="", save_lyrics=True, lyrics_dir="",
                  offsets_file="", bridge="", web_dir=""):
         self.port = int(port)
         if not 1 <= self.port <= 65535:
@@ -94,15 +85,9 @@ class Settings:
         if not PLAYERS_PREF_RE.match(players or ""):
             raise ValueError("players: only letters, digits, '.', '_', '-', ',' and spaces")
         self.players = players or ""
-        self.extra_origins = []
-        for o in allowed_origins or ():
-            n = normalize_origin(o)
-            if not n:
-                raise ValueError(f"not an origin: {o!r} (want https://host[:port], or http://loopback[:port])")
-            self.extra_origins.append(n)
         self.save_lyrics = bool(save_lyrics)
-        self.lyrics_dir = lyrics_dir or DEFAULT_LYRICS_DIR
-        self.offsets_file = offsets_file or DEFAULT_OFFSETS_FILE
+        self.lyrics_dir = lyrics_dir or str(paths.data_dir() / "lyrics")
+        self.offsets_file = offsets_file or str(paths.data_dir() / "offsets.json")
         self.bridge = bridge or find_bridge()
         self.web_dir = Path(web_dir or find_web_dir()).resolve()
 
@@ -112,18 +97,21 @@ class Settings:
 
     @property
     def origins(self):
-        return {f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}", *self.extra_origins}
+        # The page is only ever served by this helper, from one of these two addresses.
+        return {f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"}
 
 
 def find_bridge() -> str:
-    for p in (Path(__file__).resolve().parent.parent / "lyricBridge", REPO_ROOT / "build" / "lyricBridge"):
+    here = Path(__file__).resolve()
+    for p in (REPO_ROOT / "bin" / "lyricBridge", paths.app_dir() / "bin" / "lyricBridge",
+              here.parent.parent / "lyricBridge", REPO_ROOT / "build" / "lyricBridge"):
         if p.is_file() and os.access(p, os.X_OK):
             return str(p)
     return shutil.which("lovelylyrics-bridge") or str(REPO_ROOT / "build" / "lyricBridge")
 
 
 def find_web_dir() -> str:
-    for p in (Path(__file__).resolve().parent.parent / "web", REPO_ROOT / "web"):
+    for p in (REPO_ROOT / "web", Path(__file__).resolve().parent.parent / "web", paths.app_dir() / "web"):
         if (p / "index.html").is_file():
             return str(p)
     return str(REPO_ROOT / "web")
@@ -131,11 +119,9 @@ def find_web_dir() -> str:
 
 def load_settings(argv=None) -> Settings:
     ap = argparse.ArgumentParser(prog="lovelylyrics-helper", description="Live lyrics for the web, from MPRIS.")
-    ap.add_argument("--config", default=str(config_home() / "config.json"))
+    ap.add_argument("--config", default=str(paths.config_dir() / "config.json"))
     ap.add_argument("--port", type=int)
     ap.add_argument("--players", help="preferred players, in order, e.g. 'spotify,vlc'")
-    ap.add_argument("--allow-origin", action="append", default=None,
-                    help="also accept pages from this origin (repeatable), e.g. https://lyrics.example")
     ap.add_argument("--no-save", action="store_true", help="do not keep lyrics on disk")
     ap.add_argument("--lyrics-dir")
     ap.add_argument("--offsets-file")
@@ -162,7 +148,6 @@ def load_settings(argv=None) -> Settings:
         return Settings(
             port=pick(a.port, "port", DEFAULT_PORT),
             players=pick(a.players, "players", ""),
-            allowed_origins=(cfg.get("allowed_origins") or []) + (a.allow_origin or []),
             save_lyrics=False if a.no_save else cfg.get("save_lyrics", True),
             lyrics_dir=pick(a.lyrics_dir, "lyrics_dir", ""),
             offsets_file=pick(a.offsets_file, "offsets_file", ""),
@@ -178,6 +163,8 @@ def load_settings(argv=None) -> Settings:
 def raise_nofile_limit():
     """Raise the soft RLIMIT_NOFILE to the hard limit (capped), so a flood of silent
     connections cannot exhaust the usual systemd-user soft limit of 1024 quite so fast."""
+    if resource is None:
+        return
     try:
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         want = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
@@ -218,6 +205,227 @@ def peer_uid(peer_port: int, our_port: int, peer_ip: str = "127.0.0.1"):
     except (OSError, ValueError, StopIteration):
         pass
     return None
+
+
+def parse_lsof_uids(output: str):
+    """The uids in `lsof -F u` output (lines like "u501"). Pure parsing, for tests."""
+    uids = []
+    for line in (output or "").splitlines():
+        line = line.strip()
+        if line.startswith("u") and line[1:].isdigit():
+            uids.append(int(line[1:]))
+    return uids
+
+
+def _lsof_target(peer_ip: str, peer_port: int) -> str:
+    if ":" in peer_ip and not peer_ip.startswith("["):
+        return f"TCP@[{peer_ip}]:{peer_port}"
+    return f"TCP@{peer_ip}:{peer_port}"
+
+
+def _macos_same_user(peer_ip: str, peer_port: int, our_port: int) -> bool:
+    """macOS: ask lsof who owns the client end of this socket. Without root lsof
+    only sees our own processes, so "not found" means refuse. Nothing is cached."""
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    try:
+        proc = subprocess.run(
+            ["lsof", "-nP", "-a", f"-i{_lsof_target(peer_ip, peer_port)}",
+             "-sTCP:ESTABLISHED", "-F", "u"],
+            capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return getuid() in parse_lsof_uids(proc.stdout or "")
+
+
+def _tcp_port_from_row(raw4: bytes) -> int:
+    """A port as the Windows TCP tables store it: network order in the first two bytes."""
+    return int.from_bytes(raw4[:2], "big")
+
+
+def parse_tcp_table(buf: bytes, ipv6=False):
+    """Decode a MIB_TCPTABLE_OWNER_PID / MIB_TCP6TABLE_OWNER_PID buffer (pure parsing).
+
+    Returns [{"local_ip", "local_port", "remote_ip", "remote_port", "pid", "state"}].
+    """
+    rows = []
+    if len(buf) < 4:
+        return rows
+    (count,) = struct.unpack_from("<I", buf, 0)
+    if not ipv6:
+        # MIB_TCPROW_OWNER_PID: state, localAddr, localPort, remoteAddr, remotePort, pid (all DWORDs)
+        size = 24
+        for i in range(count):
+            off = 4 + i * size
+            if off + size > len(buf):
+                break
+            state, local_ip, local_port, remote_ip, remote_port, pid = struct.unpack_from("<IIIIII", buf, off)
+            rows.append({
+                "state": state,
+                "local_ip": str(ipaddress.IPv4Address(struct.pack("<I", local_ip))),
+                "local_port": _tcp_port_from_row(struct.pack("<I", local_port)),
+                "remote_ip": str(ipaddress.IPv4Address(struct.pack("<I", remote_ip))),
+                "remote_port": _tcp_port_from_row(struct.pack("<I", remote_port)),
+                "pid": pid,
+            })
+    else:
+        # MIB_TCP6ROW_OWNER_PID: localAddr[16], dwLocalScopeId, dwLocalPort,
+        # remoteAddr[16], dwRemoteScopeId, dwRemotePort, dwState, dwOwningPid
+        size = 56
+        for i in range(count):
+            off = 4 + i * size
+            if off + size > len(buf):
+                break
+            local_ip = str(ipaddress.IPv6Address(buf[off:off + 16]))
+            local_port = _tcp_port_from_row(buf[off + 20:off + 24])
+            remote_ip = str(ipaddress.IPv6Address(buf[off + 24:off + 40]))
+            remote_port = _tcp_port_from_row(buf[off + 44:off + 48])
+            state, pid = struct.unpack_from("<II", buf, off + 48)
+            rows.append({
+                "state": state,
+                "local_ip": local_ip,
+                "local_port": local_port,
+                "remote_ip": remote_ip,
+                "remote_port": remote_port,
+                "pid": pid,
+            })
+    return rows
+
+
+def find_tcp_owner_pid(rows, peer_ip: str, peer_port: int, our_port: int):
+    """PID owning the client end (peer_ip:peer_port -> server:our_port), or None."""
+    server_ip = peer_ip
+    for row in rows:
+        if row.get("local_ip") == peer_ip and row.get("local_port") == peer_port \
+                and row.get("remote_ip") == server_ip and row.get("remote_port") == our_port:
+            return row.get("pid")
+    return None
+
+
+def _windows_same_user(peer_ip: str, peer_port: int, our_port: int) -> bool:
+    """Windows: IP Helper's TCP tables name the PID owning the client end of this
+    socket; compare that process's token user SID with ours. Any failure refuses.
+    ctypes.wintypes is imported only here, so this module imports fine elsewhere."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        ipv6 = ":" in peer_ip
+        iphlpapi = ctypes.windll.iphlpapi
+        kernel32 = ctypes.windll.kernel32
+        advapi32 = ctypes.windll.advapi32
+        AF_INET, AF_INET6 = 2, 23
+        TCP_TABLE_OWNER_PID_CONNECTIONS = 3
+        ERROR_INSUFFICIENT_BUFFER = 122
+
+        def tcp_table():
+            size = wintypes.DWORD(0)
+            fn = iphlpapi.GetExtendedTcpTable
+            fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+                           ctypes.c_int, ctypes.c_int]
+            fn.restype = wintypes.DWORD
+            af = AF_INET6 if ipv6 else AF_INET
+            err = fn(None, ctypes.byref(size), False, af, TCP_TABLE_OWNER_PID_CONNECTIONS)
+            if err != ERROR_INSUFFICIENT_BUFFER:
+                return None
+            buf = ctypes.create_string_buffer(size.value)
+            err = fn(ctypes.cast(buf, ctypes.c_void_p), ctypes.byref(size), False, af,
+                     TCP_TABLE_OWNER_PID_CONNECTIONS)
+            if err != 0:
+                return None
+            return buf.raw[:size.value]
+
+        data = tcp_table()
+        if data is None:
+            return False
+        pid = find_tcp_owner_pid(parse_tcp_table(data, ipv6=ipv6), peer_ip, peer_port, our_port)
+        if pid is None:
+            return False
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        TOKEN_QUERY = 0x0008
+        TokenUser = 1
+
+        class SID_AND_ATTRIBUTES(ctypes.Structure):
+            _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wintypes.DWORD)]
+
+        class TOKEN_USER(ctypes.Structure):
+            _fields_ = [("User", SID_AND_ATTRIBUTES)]
+
+        def sid_bytes(sid_ptr):
+            kernel32.GetLengthSid.argtypes = [ctypes.c_void_p]
+            kernel32.GetLengthSid.restype = wintypes.DWORD
+            n = kernel32.GetLengthSid(sid_ptr)
+            if not n:
+                return None
+            return ctypes.string_at(sid_ptr, n)
+
+        def token_sid(token):
+            needed = wintypes.DWORD(0)
+            advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                                     ctypes.c_void_p, wintypes.DWORD,
+                                                     ctypes.POINTER(wintypes.DWORD)]
+            advapi32.GetTokenInformation.restype = wintypes.BOOL
+            if advapi32.GetTokenInformation(token, TokenUser, None, 0, ctypes.byref(needed)) \
+                    or not needed.value:
+                return None
+            buf = ctypes.create_string_buffer(needed.value)
+            if not advapi32.GetTokenInformation(token, TokenUser, ctypes.cast(buf, ctypes.c_void_p),
+                                                needed.value, ctypes.byref(needed)):
+                return None
+            user = ctypes.cast(buf, ctypes.POINTER(TOKEN_USER)).contents.User
+            if not user.Sid:
+                return None
+            return sid_bytes(user.Sid)
+
+        def process_sid(pid_value):
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                                  ctypes.POINTER(wintypes.HANDLE)]
+            kernel32.OpenProcessToken.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_value)
+            if not proc:
+                return None
+            try:
+                token = wintypes.HANDLE(0)
+                if not kernel32.OpenProcessToken(proc, TOKEN_QUERY, ctypes.byref(token)):
+                    return None
+                try:
+                    return token_sid(token)
+                finally:
+                    kernel32.CloseHandle(token)
+            finally:
+                kernel32.CloseHandle(proc)
+
+        ours = process_sid(os.getpid())
+        theirs = process_sid(pid)
+        if not ours or not theirs:
+            return False
+        kernel32.EqualSid.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.EqualSid.restype = wintypes.BOOL
+        ours_buf = ctypes.create_string_buffer(ours, len(ours))
+        theirs_buf = ctypes.create_string_buffer(theirs, len(theirs))
+        return bool(kernel32.EqualSid(ctypes.addressof(ours_buf), ctypes.addressof(theirs_buf)))
+    except Exception:
+        return False
+
+
+def peer_is_same_user(peer_ip: str, peer_port: int, our_port: int) -> bool:
+    """True only when the socket's other end belongs to our user (per OS; any
+    failure to tell means False)."""
+    plat = sys.platform
+    if plat.startswith("win"):
+        return _windows_same_user(peer_ip, peer_port, our_port)
+    if plat == "darwin":
+        return _macos_same_user(peer_ip, peer_port, our_port)
+    getuid = getattr(os, "getuid", None)
+    if getuid is None:
+        return False
+    return peer_uid(peer_port, our_port, peer_ip) == getuid()
 
 
 # ---- HTTP -----------------------------------------------------------------------------------
@@ -276,6 +484,7 @@ def response(status, body=b"", ctype="text/plain; charset=utf-8", extra=None):
         "Content-Type": ctype,
         "Content-Length": str(len(body)),
         "Cache-Control": "no-cache",
+        "X-Lovelylyrics": VERSION,
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer",
         "Cross-Origin-Resource-Policy": "same-origin",
@@ -339,8 +548,15 @@ class Page:
 
 
 class Helper:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, media_source="auto"):
         self.s = settings
+        # "auto" picks the OS source in start(); None forces the C bridge;
+        # an instance is used as-is (tests).
+        self._media_source_arg = media_source
+        self.media_source = media_source if media_source != "auto" else None
+        self._media_decided = media_source != "auto"
+        self._media_task = None
+        self._media_failures = 0
         self.key = secrets.token_urlsafe(24)
         self.cover_token = secrets.token_urlsafe(18)
         self.lyrics = Lyrics(settings.lyrics_dir if settings.save_lyrics else "", settings.offsets_file)
@@ -435,10 +651,75 @@ class Helper:
             sock.close()
             raise
 
+    def _emit_from_source(self, msg):
+        """A media source's emit(): callable from any thread; the message is
+        delivered to the handlers on this helper's event loop."""
+        if not isinstance(msg, dict):
+            return
+        loop = self.loop
+        if loop is not None and loop.is_running():
+            try:
+                loop.call_soon_threadsafe(self._dispatch_media_message, msg)
+                return
+            except RuntimeError:
+                pass
+        self._dispatch_media_message(msg)
+
+    def _dispatch_media_message(self, msg):
+        if msg.get("type") == "tick":
+            self.on_tick(msg)
+        elif msg.get("type") == "cmd_result":
+            self.on_cmd_result(msg)
+
+    async def run_media_source(self):
+        """Run the in-process media source, restarting it with backoff when it
+        fails -- the in-process counterpart of run_bridge()."""
+        source = self.media_source
+        name = getattr(source, "name", "media source") if source is not None else "media source"
+        while not self._stopping:
+            started = time.monotonic()
+            try:
+                self.set_bridge_state("ok")
+                await source.run()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if self._stopping:
+                    return
+                log.error("the %s media source failed (%s: %s); restarting it", name, type(exc).__name__, exc)
+                self.set_bridge_state("failing")
+                for seq in list(self.pending):
+                    self.on_cmd_result({"seq": seq, "ok": False,
+                                        "error": "the music source stopped"})
+                if time.monotonic() - started > 30:
+                    self._media_failures = 0
+                self._media_failures += 1
+                delay = min(30, 2 ** (self._media_failures - 1))
+                log.warning("the %s media source restarts in %ds", name, delay)
+                await asyncio.sleep(delay)
+                continue
+            if self._stopping:
+                return
+            if time.monotonic() - started > 30:
+                self._media_failures = 0
+            self._media_failures += 1
+            delay = min(30, 2 ** (self._media_failures - 1))
+            log.warning("the %s media source stopped; restarting in %ds", name, delay)
+            self.set_bridge_state("failing")
+            await asyncio.sleep(delay)
+
     async def start(self):
         self.loop = asyncio.get_running_loop()
         raise_nofile_limit()
         self.loop.set_exception_handler(self._on_loop_exception)
+        if not self._media_decided:
+            self.media_source = pick_source(self.s, self._emit_from_source)
+            self._media_decided = True
+        elif self.media_source is not None:
+            try:
+                self.media_source.emit = self._emit_from_source
+            except Exception:
+                pass
         self.scan_static()
         server6 = await self._start_ipv6()
         try:
@@ -454,11 +735,22 @@ class Helper:
                      VERSION, self.s.port, self.s.port)
         else:
             log.info("lovelylyrics %s on http://127.0.0.1:%d/", VERSION, self.s.port)
-        self.loop.create_task(self.run_bridge())
+        if self.media_source is not None:
+            if getattr(self.media_source, "missing", False):
+                log.error("no music source is available on this system; "
+                          "the page will load but cannot see what is playing")
+                self.set_bridge_state("missing")
+            else:
+                self._media_task = self.loop.create_task(self.run_media_source())
+        else:
+            self.loop.create_task(self.run_bridge())
 
     async def stop(self):
         self._stopping = True
         self.lyrics.cancel()
+        if self._media_task is not None and not self._media_task.done():
+            self._media_task.cancel()
+            await asyncio.gather(self._media_task, return_exceptions=True)
         if self.bridge_proc and self.bridge_proc.returncode is None:
             self.bridge_proc.terminate()
             try:
@@ -544,6 +836,17 @@ class Helper:
                         self.on_cmd_result({"seq": seq, "ok": False, "error": "the helper lost the player bridge"})
 
     def send_bridge(self, obj) -> bool:
+        if self.media_source is not None:
+            if getattr(self.media_source, "missing", False):
+                return False
+            try:
+                self.media_source.command(obj)
+            except Exception as exc:
+                log.warning("sending %r to the media source failed (%s: %s)",
+                            obj.get("cmd") if isinstance(obj, dict) else obj,
+                            type(exc).__name__, exc)
+                return False
+            return True
         if not self.bridge_sock:
             return False
         self.loop.create_task(self._send_bridge(json.dumps(obj, separators=(",", ":"))))
@@ -903,7 +1206,10 @@ class Helper:
         if path == "/ws":
             await self.upgrade_page(req, reader, writer)
         elif path.startswith("/bridge/"):
-            await self.upgrade_bridge(req, reader, writer)
+            if self.media_source is not None:
+                writer.write(response(404, b"not found\n"))  # in-process source: no bridge endpoint
+            else:
+                await self.upgrade_bridge(req, reader, writer)
         elif path.startswith("/cover/"):
             writer.write(self.cover_response(req))
         else:
@@ -925,14 +1231,15 @@ class Helper:
 
     def accept(self, req, writer):
         writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                      f"Sec-WebSocket-Accept: {wsproto.accept_key(req.header('sec-websocket-key'))}\r\n\r\n")
+                      f"Sec-WebSocket-Accept: {wsproto.accept_key(req.header('sec-websocket-key'))}\r\n"
+                      f"X-Lovelylyrics: {VERSION}\r\n\r\n")
                      .encode("ascii"))
 
     def same_user(self, writer) -> bool:
         peer = writer.get_extra_info("peername")
         if not peer or peer[0] not in ("127.0.0.1", "::1"):
             return False
-        return peer_uid(peer[1], self.s.port, peer[0]) == os.getuid()
+        return peer_is_same_user(peer[0], peer[1], self.s.port)
 
     async def upgrade_page(self, req, reader, writer):
         if not self.same_user(writer):
@@ -942,9 +1249,9 @@ class Helper:
         if err:
             writer.write(response(err, b"websocket only\n"))
             return
-        origin = normalize_origin(req.header("origin"))
-        if not origin or origin not in self.s.origins:
-            log.warning("refused a page from origin %r", req.header("origin")[:100])
+        origin = req.header("origin")
+        if origin not in self.s.origins:
+            log.warning("refused a page from origin %r", origin[:100])
             writer.write(response(403, b"origin not allowed\n"))
             return
         if len(self.pages) >= MAX_PAGES:
@@ -983,8 +1290,8 @@ class Helper:
         except OSError:
             return response(404, b"not found\n")
         extra = {"Cache-Control": "private, max-age=3600", "Cross-Origin-Resource-Policy": "cross-origin"}
-        origin = normalize_origin(req.header("origin"))
-        if origin and origin in self.s.origins:
+        origin = req.header("origin")
+        if origin in self.s.origins:
             extra.update({"Access-Control-Allow-Origin": origin, "Vary": "Origin"})
         return response(200, b"" if req.method == "HEAD" else body, COVER_TYPES[path.suffix.lower()], extra)
 
@@ -1026,7 +1333,10 @@ async def amain(settings):
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop.set)
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass  # e.g. Windows: the service manager ends the process directly
     await stop.wait()
     await helper.stop()
     return 0
