@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>lovelylyrics</title>
+<link rel="stylesheet" href="css/app.css">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+</head>
+<body>
+<main id="stage" aria-live="off"></main>
+
+<div id="connect" class="connect" hidden>
+  <div class="connect-card">
+    <h1>lovelylyrics</h1>
+    <p>This page shows lyrics for what your computer is playing. It needs the lovelylyrics helper
+       running on this computer. Your browser may ask whether this site may talk to devices on your
+       local network: that is the helper.</p>
+    <label>Helper port <input id="connect-port" type="number" min="1024" max="65535" inputmode="numeric"></label>
+    <button id="connect-go" type="button">Connect to the helper</button>
+  </div>
+</div>
+
+<div id="chips" class="chips">
+  <div class="chip-wrap">
+    <button id="theme-btn" class="chip" type="button" aria-haspopup="menu" aria-expanded="false" title="Theme">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c1 0 1.6-.8 1.6-1.6 0-.5-.2-.8-.4-1.1-.3-.3-.4-.6-.4-1 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5C21 6.5 17 3 12 3Zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z"/></svg>
+      <span id="theme-label">Brat</span>
+    </button>
+    <div id="theme-menu" class="menu" role="menu" hidden></div>
+  </div>
+  <button id="sync-btn" class="chip" type="button" title="Lyric timing (O)">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2h6v2H9zM12 6a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 2a6 6 0 1 1 0 12 6 6 0 0 1 0-12Zm-1 2v5l4 2.4.8-1.3-3.3-2V10z"/></svg>
+    <span id="sync-label">Timing</span>
+  </button>
+  <button id="retry-btn" class="chip round" type="button" title="Wrong lyrics? Try another source">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.6 6.4A8 8 0 1 0 20 12h-2a6 6 0 1 1-1.8-4.2L13 11h7V4z"/></svg>
+  </button>
+  <button id="settings-btn" class="chip round" type="button" title="Settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3h-4l-.4 2.7a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1L11 21h4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+  </button>
+  <button id="full-btn" class="chip round" type="button" title="Full screen (F)">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg>
+  </button>
+</div>
+
+<div id="transport" class="transport">
+  <img id="t-cover" class="t-cover" alt="" hidden>
+  <div class="t-meta">
+    <div id="t-title" class="t-title"></div>
+    <div id="t-artist" class="t-artist"></div>
+  </div>
+  <div class="t-buttons">
+    <button id="t-prev" type="button" title="Previous (P)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zm3.5 7L19 5v14z"/></svg></button>
+    <button id="t-play" type="button" title="Play / pause (Space)"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="t-play-icon" d="M8 5v14l11-7z"/></svg></button>
+    <button id="t-next" type="button" title="Next (N)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM5 5l9.5 7L5 19z"/></svg></button>
+  </div>
+  <div class="t-seek">
+    <span id="t-pos" class="t-time">0:00</span>
+    <input id="t-bar" type="range" min="0" max="1000" value="0" step="1" aria-label="Position">
+    <span id="t-len" class="t-time">0:00</span>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<section id="panel-host"></section>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

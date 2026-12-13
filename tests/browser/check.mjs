@@ -1,0 +1,213 @@
+// Headless browser check of the web app against a running helper and fake player.
+// Started by tests/browser/run.sh inside a private D-Bus session; see there.
+//
+//   node check.mjs <helper port> <fake player control fifo> <fake player log> <out dir> [theme...]
+//
+// Headless Chrome renders in software: frame rates seen here mean nothing for real screens.
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import puppeteer from "puppeteer-core";
+
+const [port, fifo, playerLog, outDir, ...themeArgs] = process.argv.slice(2);
+const themes = themeArgs.length ? themeArgs : ["brat"];
+const base = `http://127.0.0.1:${port}/`;
+const chrome = process.env.CHROME || "/usr/bin/google-chrome";
+const results = [];
+let failed = 0;
+
+function check(name, ok, detail = "") {
+    results.push(`${ok ? "ok  " : "FAIL"} ${name}${detail ? "  (" + detail + ")" : ""}`);
+    if (!ok) failed += 1;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const playerSaw = (word) => fs.readFileSync(playerLog, "utf8").split("\n").some((l) => l.includes(word));
+const control = (obj) => fs.appendFileSync(fifo, JSON.stringify(obj) + "\n");
+
+async function waitFor(page, fn, timeout = 6000, arg) {
+    try {
+        await page.waitForFunction(fn, { timeout, polling: 50 }, arg);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+const browser = await puppeteer.launch({
+    executablePath: chrome,
+    headless: true,
+    args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,800"],
+});
+
+try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 800 });
+    const consoleErrors = [];
+    page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") consoleErrors.push(m.text()); });
+    page.on("pageerror", (e) => consoleErrors.push(String(e)));
+    await page.evaluateOnNewDocument((theme) => {
+        localStorage.setItem("lovelylyrics.settings.v1", JSON.stringify({ theme }));
+    }, themes[0]);
+    await page.goto(base, { waitUntil: "load" });
+
+    const connected = await waitFor(page, () => window.lovelylyrics?.backend.connected);
+    check("connects to the helper", connected, connected ? "" : consoleErrors.slice(0, 4).join(" | "));
+    if (!connected) throw new Error("not connected: " + consoleErrors.join(" | "));
+    check("shows the song", await waitFor(page, () => document.getElementById("t-title").textContent === "Made Up Song"),
+        await page.$eval("#t-title", (e) => e.textContent));
+    check("has the lyrics", await waitFor(page, () => window.lovelylyrics.backend.lines.length > 3));
+
+    // ---- sync: the lyric clock follows the player ---------------------------------------------
+    const samples = [];
+    for (let i = 0; i < 10; i++) {
+        samples.push(await page.evaluate(() => {
+            const b = window.lovelylyrics.backend;
+            return { display: b.displayPosNs / 1e6, expected: b.expectedPosNs() / 1e6, line: b.activeLineIndex };
+        }));
+        await sleep(150);
+    }
+    const worst = Math.max(...samples.map((s) => Math.abs(s.display - s.expected)));
+    check("display clock within 40 ms of the player clock", worst < 40, `worst ${worst.toFixed(1)} ms`);
+
+    // The page's position against the player's own Position, read over D-Bus.
+    const busPos = () => {
+        const out = execFileSync("dbus-send", ["--print-reply", "--dest=org.mpris.MediaPlayer2.lovelyfake",
+            "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Get",
+            "string:org.mpris.MediaPlayer2.Player", "string:Position"], { encoding: "utf8" });
+        return Number(out.match(/int64 (-?\d+)/)[1]) / 1000;
+    };
+    let worstPos = 0;
+    for (let i = 0; i < 5; i++) {
+        const a = await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / 1e6);
+        const truth = busPos();
+        const b2 = await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / 1e6);
+        worstPos = Math.max(worstPos, Math.abs((a + b2) / 2 - truth));
+        await sleep(200);
+    }
+    // The bridge (ilovelyrics) re-anchors only when a reading is > 40 ms ahead of its clock.
+    check("page position matches the player's", worstPos < 80, `worst ${worstPos.toFixed(1)} ms`);
+
+    // ---- Brat ---------------------------------------------------------------------------------
+    if (themes[0] === "brat") {
+        const words = new Set();
+        for (let i = 0; i < 30; i++) {
+            const w = await page.$eval(".brat-word", (e) => e.textContent).catch(() => "");
+            if (w) words.add(w);
+            await sleep(100);
+        }
+        check("Brat shows changing words", words.size >= 3, [...words].slice(0, 8).join(", "));
+        const lower = [...words].every((w) => w === w.toLowerCase() && !/[.,!?']/.test(w));
+        check("Brat words are lowercase without punctuation", lower);
+        const current = await page.evaluate(() => {
+            const b = window.lovelylyrics.backend;
+            const line = b.lines[b.activeLineIndex];
+            return { shown: document.querySelector(".brat-word").textContent.trim(),
+                line: line ? line.text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, "") : "" };
+        });
+        check("Brat word belongs to the current line", current.line.split(" ").some((w) => current.shown.split(" ").includes(w)),
+            `"${current.shown}" in "${current.line}"`);
+        const bg = await page.$eval("#stage", (e) => getComputedStyle(e).backgroundColor);
+        check("Brat background is lime", bg === "rgb(138, 206, 0)", bg);
+        await page.screenshot({ path: `${outDir}/brat.png` });
+    }
+
+    // ---- controls -----------------------------------------------------------------------------
+    await page.mouse.move(400, 400);
+    await page.mouse.move(420, 410);
+    await page.click("#t-play");
+    await sleep(600);
+    check("pause button reaches the player", playerSaw("Pause"));
+    check("page shows paused", await waitFor(page, () => window.lovelylyrics.backend.sourceStatus === "Paused"));
+    const frozen1 = await page.evaluate(() => window.lovelylyrics.backend.displayPosNs);
+    await sleep(500);
+    const frozen2 = await page.evaluate(() => window.lovelylyrics.backend.displayPosNs);
+    check("lyric clock stands still while paused", Math.abs(frozen2 - frozen1) < 1e6, `${(frozen2 - frozen1) / 1e6} ms`);
+    const rafWhilePaused = await page.evaluate(() => new Promise((res) => {
+        let n = 0;
+        const orig = window.lovelylyrics.backend.stepClock.bind(window.lovelylyrics.backend);
+        window.lovelylyrics.backend.stepClock = (t) => { n += 1; return orig(t); };
+        setTimeout(() => { window.lovelylyrics.backend.stepClock = orig; res(n); }, 1000);
+    }));
+    check("no frames drawn while paused", rafWhilePaused <= 2, `${rafWhilePaused} frames in 1 s`);
+
+    await page.keyboard.press("Space");
+    await sleep(600);
+    check("Space resumes the player", playerSaw("Play"));
+    check("page shows playing", await waitFor(page, () => window.lovelylyrics.backend.sourceStatus === "Playing"));
+
+    await page.keyboard.press("ArrowRight");
+    await sleep(500);
+    check("→ seeks the player", playerSaw("SetPosition") || playerSaw("Seek"));
+
+    await page.keyboard.press("n");
+    await sleep(400);
+    check("N skips to the next song", playerSaw("Next"));
+
+    // Frame cap: count clock steps over one second at 30 fps.
+    await page.evaluate(() => window.lovelylyrics.settings.set("maxFps", 30));
+    const steps = await page.evaluate(() => new Promise((res) => {
+        let n = 0;
+        const b = window.lovelylyrics.backend;
+        const orig = b.stepClock.bind(b);
+        b.stepClock = (t) => { n += 1; return orig(t); };
+        setTimeout(() => { b.stepClock = orig; res(n); }, 1000);
+    }));
+    check("frame cap of 30 is respected", steps <= 33, `${steps} frames in 1 s`);
+    await page.evaluate(() => window.lovelylyrics.settings.set("maxFps", 60));
+
+    // ---- timing panel --------------------------------------------------------------------------
+    await page.keyboard.press("o");
+    check("O opens the timing panel", await waitFor(page, () => !document.querySelector(".sync-panel").hidden));
+    const before = await page.evaluate(() => window.lovelylyrics.backend.trackOffsetMs);
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.down("Shift");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.up("Shift");
+    const after = await page.evaluate(() => window.lovelylyrics.backend.trackOffsetMs);
+    check("↑ and Shift+↑ nudge the timing", after - before === 110, `${before} -> ${after}`);
+    await sleep(1000);
+    const saved = fs.existsSync(`${outDir}/offsets.json`) ? fs.readFileSync(`${outDir}/offsets.json`, "utf8") : "";
+    check("the per-song timing is saved by the helper", saved.includes(`"ms": ${after}`), saved.slice(0, 120));
+    await page.screenshot({ path: `${outDir}/timing.png` });
+    await page.keyboard.press("Backspace");
+    check("Backspace resets the song's timing", await waitFor(page, () => window.lovelylyrics.backend.trackOffsetMs === 0));
+    await page.keyboard.press("Escape");
+
+    // ---- song change -------------------------------------------------------------------------
+    control({ set: { title: "Second Made Up Song", url: `file://${outDir}/music/second.mp3`, position_ms: 0 } });
+    check("follows a song change", await waitFor(page, () => document.getElementById("t-title").textContent === "Second Made Up Song"));
+    check("loads the new song's lyrics", await waitFor(page, () => window.lovelylyrics.backend.lines.some((l) => l.text.includes("zebra"))));
+
+    // ---- hostile metadata is shown as text ----------------------------------------------------
+    control({ set: { title: '<img src=x onerror="window.pwned=1">', url: "" } });
+    await waitFor(page, () => document.getElementById("t-title").textContent.startsWith("<img"));
+    const pwned = await page.evaluate(() => Boolean(window.pwned) || document.querySelectorAll("img[src='x']").length > 0);
+    check("song titles are never inserted as HTML", !pwned);
+
+    const cspErrors = consoleErrors.filter((e) => /Content Security Policy|Refused to/.test(e));
+    check("no CSP violations", cspErrors.length === 0, cspErrors.slice(0, 2).join(" | "));
+    const otherErrors = consoleErrors.filter((e) => !/Content Security Policy|Refused to|favicon|ERR_|404/.test(e));
+    check("no script errors", otherErrors.length === 0, otherErrors.slice(0, 3).join(" | "));
+
+    // ---- other themes -------------------------------------------------------------------------
+    for (const t of themes.slice(1)) {
+        control({ set: { title: "Made Up Song", url: `file://${outDir}/music/song.mp3`, position_ms: 4000 } });
+        await page.evaluate((id) => window.lovelylyrics.settings.set("theme", id), t);
+        const ok = await waitFor(page, (id) => window.lovelylyrics.theme?.constructor.id === id, 6000, t);
+        await waitFor(page, () => window.lovelylyrics.backend.lines.length > 3);
+        await sleep(2500);
+        check(`theme ${t} loads`, ok);
+        await page.screenshot({ path: `${outDir}/${t}.png` });
+        const fps = await page.evaluate(() => window.lovelylyrics.fps);
+        results.push(`info theme ${t}: ~${fps.toFixed(0)} fps in headless software rendering (not meaningful for real screens)`);
+    }
+    const lateErrors = consoleErrors.filter((e) => !/favicon|ERR_|404/.test(e));
+    check("no errors after switching themes", lateErrors.length === 0, lateErrors.slice(0, 3).join(" | "));
+} finally {
+    await browser.close();
+}
+
+console.log(results.join("\n"));
+console.log(failed ? `\n${failed} check(s) failed` : "\nall browser checks passed");
+process.exit(failed ? 1 : 0);

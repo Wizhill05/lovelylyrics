@@ -1,0 +1,9 @@
+{
+  "name": "lovelylyrics-browser-tests",
+  "private": true,
+  "description": "Headless browser checks for the web app (uses the system Chrome).",
+  "type": "module",
+  "devDependencies": {
+    "puppeteer-core": "23.11.1"
+  }
+}
