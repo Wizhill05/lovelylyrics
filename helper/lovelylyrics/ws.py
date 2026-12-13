@@ -4,6 +4,7 @@ Only what the helper needs: text messages, ping/pong, close, fragmented messages
 Client frames must be masked (RFC 6455 5.1); unmasked ones end the connection.
 """
 import asyncio
+import time
 import base64
 import hashlib
 import struct
@@ -65,7 +66,7 @@ class WebSocket:
         """The next text message. Raises WSClosed when the connection is over."""
         parts, size, kind = [], 0, None
         frames = 0        # data frames in the message being assembled
-        controls = 0      # ping/pong frames since the last data frame
+        controls, window = 0, time.monotonic()  # ping/pong frames in the last 10 s
         while True:
             try:
                 hdr = await asyncio.wait_for(self._exact(2), self.idle_timeout)
@@ -95,15 +96,19 @@ class WebSocket:
                 await self.close(1000)
                 raise WSClosed()
             if opcode == 0x9:
+                if time.monotonic() - window > 10:
+                    controls, window = 0, time.monotonic()
                 controls += 1
-                if controls > 64:
+                if controls > 64:  # a flood; the pongs to our minute pings are far below this
                     await self.close(1008)
                     raise WSClosed()
                 await self._send(0xA, data)
                 continue
             if opcode == 0xA:
+                if time.monotonic() - window > 10:
+                    controls, window = 0, time.monotonic()
                 controls += 1
-                if controls > 64:
+                if controls > 64:  # a flood; the pongs to our minute pings are far below this
                     await self.close(1008)
                     raise WSClosed()
                 continue
@@ -116,7 +121,6 @@ class WebSocket:
                 await self.close(1002)
                 raise WSClosed()
             frames += 1
-            controls = 0
             if frames > 1024:  # many empty continuations must not grow parts forever
                 await self.close(1009)
                 raise WSClosed()
