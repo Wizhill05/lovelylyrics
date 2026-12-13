@@ -61,10 +61,32 @@ class LocalInstallTests(unittest.TestCase):
             if key.startswith("XDG_") or key in (
                     "LYL_DOWNLOAD", "LYL_SOURCE", "LYL_VERSION",
                     "LYL_APP_DIR", "LYL_DATA_DIR", "LYL_CACHE_DIR",
-                    "LYL_CONFIG_DIR"):
+                    "LYL_CONFIG_DIR", "LYL_REINSTALL", "CI"):
                 del env[key]
         env["LYL_NO_SERVICE"] = "1"
         return env
+
+    def _make_fake_install(self, home, log):
+        """A minimal 'already installed' tree: APP_DIR/VERSION + a fake
+        lyly in ~/.local/bin that records every call to `log`."""
+        app = home / ".local" / "lib" / "lovelylyrics"
+        (app / "helper").mkdir(parents=True, exist_ok=True)
+        (app / "VERSION").write_text("0.0.0-old\n", encoding="utf-8")
+        sentinel = app / "helper" / "SENTINEL.txt"
+        sentinel.write_text("from the old install\n", encoding="utf-8")
+        bin_dir = home / ".local" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        lyly = bin_dir / "lyly"
+        lyly.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$@\" >> " + str(log) + "\n"
+            "if [ \"$1\" = \"status\" ]; then\n"
+            "    echo 'lovelylyrics is not running.'\n"
+            "    exit 3\n"
+            "fi\n"
+            "exit 0\n", encoding="utf-8")
+        os.chmod(lyly, 0o755)
+        return app, sentinel
 
     def test_local_install_layout_and_upgrade_keeps_data(self):
         if not (shutil.which("bash") and shutil.which("tar")):
@@ -116,6 +138,56 @@ class LocalInstallTests(unittest.TestCase):
             self.assertEqual(result2.returncode, 0, result2.stdout)
             self.assertEqual(data_keep.read_text(), "saved lyrics live here\n")
             self.assertTrue((app / "helper" / "lovelylyrics" / "server.py").is_file())
+
+    def test_noninteractive_reinstalls_without_prompt(self):
+        # run() captures stdout through a pipe, so stdout is not a terminal:
+        # an already-installed tree must be reinstalled, never prompted.
+        if not (shutil.which("bash") and shutil.which("tar")):
+            self.skipTest("bash/tar not available")
+        with tempfile.TemporaryDirectory(prefix="lyly-install-test-") as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            log = Path(tmp) / "lyly-calls.log"
+            app, sentinel = self._make_fake_install(home, log)
+            env = self._install_env(home)
+            # No LYL_REINSTALL: the non-interactive check alone must decide.
+            self.assertNotIn("LYL_REINSTALL", env)
+            result = run(["bash", str(ROOT / "install.sh")], env=env)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotIn("is already installed", result.stdout)
+            self.assertNotIn("Choose [1/2]", result.stdout)
+            # It really reinstalled: the old helper tree (sentinel) is gone
+            # and the version now comes from this checkout.
+            self.assertFalse(sentinel.exists())
+            self.assertNotEqual((app / "VERSION").read_text().strip(),
+                                "0.0.0-old")
+            self.assertTrue((app / "helper" / "lovelylyrics" / "server.py").is_file())
+            # And it never tried to open the existing install.
+            self.assertFalse(log.exists())
+
+    def test_lyl_reinstall_zero_opens_without_reinstalling(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash not available")
+        with tempfile.TemporaryDirectory(prefix="lyly-install-test-") as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            log = Path(tmp) / "lyly-calls.log"
+            app, sentinel = self._make_fake_install(home, log)
+            env = self._install_env(home)
+            env["LYL_REINSTALL"] = "0"
+            # Opening must be attempted even though the base env says
+            # LYL_NO_SERVICE=1 (that only skips opening *after* a reinstall).
+            result = run(["bash", str(ROOT / "install.sh")], env=env)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("Opening lovelylyrics 0.0.0-old", result.stdout)
+            self.assertNotIn("Choose [1/2]", result.stdout)
+            # No reinstall happened: the old tree and version are untouched.
+            self.assertTrue(sentinel.is_file())
+            self.assertEqual((app / "VERSION").read_text().strip(), "0.0.0-old")
+            # The installed lyly was asked: status (not running), then
+            # start, then open - in that order.
+            calls = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(calls, ["status", "start", "open"])
 
 
 class ArchiveTests(unittest.TestCase):

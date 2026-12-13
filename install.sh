@@ -13,6 +13,8 @@
 #   LYL_SOURCE=<dir>     install from a local checkout/archive folder instead
 #   LYL_VERSION=<tag>    download that GitHub release instead of the newest
 #   LYL_NO_SERVICE=1     install files and the lyly command, skip the service
+#   LYL_REINSTALL=0      already installed: just open it, don't reinstall
+#   LYL_REINSTALL=1      already installed: reinstall without asking
 set -euo pipefail
 
 REPO_URL="https://github.com/Wizhill05/lovelylyrics"
@@ -97,6 +99,97 @@ have_systemd() {
 }
 
 # --------------------------------------------------------------------------
+# Already installed? Offer to just open it instead of reinstalling.
+# --------------------------------------------------------------------------
+ALREADY_INSTALLED=0
+INSTALLED_VERSION=""
+OPEN_AFTER_INSTALL=0
+
+run_installed_lyly() {
+    if [ -x "$BIN_DIR/lyly" ]; then
+        "$BIN_DIR/lyly" "$@"
+    elif [ -x "$APP_DIR/python" ]; then
+        PYTHONPATH="$APP_DIR/helper${PYTHONPATH:+:$PYTHONPATH}" \
+            "$APP_DIR/python" -m lovelylyrics.cli "$@"
+    elif command -v lyly >/dev/null 2>&1; then
+        lyly "$@"
+    else
+        return 127
+    fi
+}
+
+open_existing_install() {
+    if [ -n "$INSTALLED_VERSION" ]; then
+        echo "Opening lovelylyrics $INSTALLED_VERSION..."
+    else
+        echo "Opening lovelylyrics..."
+    fi
+    _status_rc=0
+    _status_out=$(run_installed_lyly status 2>&1 </dev/null) || _status_rc=$?
+    _needs_start=0
+    case "$_status_out" in
+        *"not running"*) _needs_start=1 ;;
+    esac
+    if [ "$_status_rc" != "0" ]; then
+        _needs_start=1
+    fi
+    if [ "$_needs_start" = "1" ]; then
+        run_installed_lyly start </dev/null || true
+    fi
+    run_installed_lyly open </dev/null || true
+}
+
+maybe_open_after_install() {
+    [ "$OPEN_AFTER_INSTALL" = "1" ] || return 0
+    # LYL_NO_SERVICE (and --no-start) means: install only, don't open.
+    [ "$NO_START" = "1" ] && return 0
+    if [ "$OS_NAME" = "linux" ]; then
+        [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ] || return 0
+    fi
+    run_installed_lyly open </dev/null || true
+    return 0
+}
+
+check_already_installed() {
+    [ -f "$APP_DIR/VERSION" ] && [ -x "$BIN_DIR/lyly" ] || return 0
+    ALREADY_INSTALLED=1
+    INSTALLED_VERSION=$(head -n 1 "$APP_DIR/VERSION" 2>/dev/null | tr -d '\r' || echo "")
+    if [ -z "$INSTALLED_VERSION" ]; then
+        INSTALLED_VERSION="dev"
+    fi
+    case "${LYL_REINSTALL:-}" in
+        0)
+            open_existing_install
+            exit 0
+            ;;
+        1)
+            OPEN_AFTER_INSTALL=1
+            return 0
+            ;;
+    esac
+    # Never ask in CI, for local-source installs, or without a terminal.
+    if [ -n "${CI:-}" ] || [ -n "${LYL_SOURCE:-}" ]; then
+        return 0
+    fi
+    [ -t 1 ] || return 0
+    ( : < /dev/tty ) 2>/dev/null || return 0
+    echo "lovelylyrics $INSTALLED_VERSION is already installed."
+    echo "1) Open it   2) Reinstall, then open it"
+    printf 'Choose [1/2] (default 1): '
+    _ans=""
+    read -r _ans < /dev/tty || _ans=""
+    case "$_ans" in
+        2)
+            OPEN_AFTER_INSTALL=1
+            ;;
+        *)
+            open_existing_install
+            exit 0
+            ;;
+    esac
+}
+
+# --------------------------------------------------------------------------
 # Uninstall: let the lyly command do it when it is present.
 # --------------------------------------------------------------------------
 if [ "$UNINSTALL" = "1" ]; then
@@ -133,6 +226,8 @@ if [ "$UNINSTALL" = "1" ]; then
     fi
     exit 0
 fi
+
+check_already_installed
 
 # --------------------------------------------------------------------------
 # Small helpers
@@ -687,6 +782,7 @@ if wait_for_helper; then
     echo ""
     echo "Done! lovelylyrics $VERSION_TEXT is installed and running."
     echo "Type lyly to open it. (Type lyly help to see the other commands.)"
+    maybe_open_after_install
     exit 0
 fi
 

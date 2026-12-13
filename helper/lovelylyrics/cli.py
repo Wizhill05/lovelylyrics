@@ -572,15 +572,21 @@ def cmd_logs(follow=False):
 
 
 def _run_update_installer():
+    # LYL_REINSTALL=1: the online installer must never stop to ask
+    # "open or reinstall?" - an update always means reinstall.
+    env = dict(os.environ)
+    env["LYL_REINSTALL"] = "1"
     if _platform() == "win32":
         exe = shutil.which("powershell") or "powershell"
         try:
             return subprocess.run([exe, "-NoProfile", "-ExecutionPolicy", "Bypass",
-                                   "-Command", f"irm {INSTALL_PS1_URL} | iex"]).returncode
+                                   "-Command", f"irm {INSTALL_PS1_URL} | iex"],
+                                  env=env).returncode
         except OSError:
             return 1
     try:
-        return subprocess.run(f"curl -fsSL {INSTALL_SH_URL} | bash", shell=True).returncode
+        return subprocess.run(f"curl -fsSL {INSTALL_SH_URL} | bash", shell=True,
+                              env=env).returncode
     except OSError:
         return 1
 

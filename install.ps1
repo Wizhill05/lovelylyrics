@@ -16,6 +16,8 @@ param(
 #   LYL_SOURCE=<dir>     install from a local checkout/archive folder instead
 #   LYL_VERSION=<tag>    download that GitHub release instead of the newest
 #   LYL_NO_SERVICE=1     install files and the lyly command, skip the service
+#   LYL_REINSTALL=0      already installed: just open it, don't reinstall
+#   LYL_REINSTALL=1      already installed: reinstall without asking
 
 $script:LylRepoUrl = "https://github.com/Wizhill05/lovelylyrics"
 $script:LylScriptRoot = $PSScriptRoot
@@ -123,6 +125,110 @@ function Lyl-WaitForHelper {
         }
     }
     return $false
+}
+
+function Lyl-TestInteractiveSession {
+    try {
+        if (-not [Environment]::UserInteractive) {
+            return $false
+        }
+    }
+    catch {
+        return $false
+    }
+    try {
+        if ([Console]::IsInputRedirected) {
+            return $false
+        }
+    }
+    catch {
+        return $false
+    }
+    return $true
+}
+
+function Lyl-InvokeInstalledLyly {
+    param(
+        [hashtable]$Paths,
+        [string[]]$Arguments
+    )
+    $result = @{ ExitCode = 127; Output = "" }
+    $lylCmd = Join-Path $Paths["BinDir"] "lyly.cmd"
+    if (Test-Path -LiteralPath $lylCmd -PathType Leaf) {
+        try {
+            $lines = & $lylCmd @Arguments 2>&1
+            $result["Output"] = ($lines | Out-String)
+            if ($null -ne $LASTEXITCODE) {
+                $result["ExitCode"] = $LASTEXITCODE
+            }
+            else {
+                $result["ExitCode"] = 0
+            }
+        }
+        catch {
+            Lyl-WriteDetail $_.Exception.Message
+            $result["Output"] = $_.Exception.Message
+        }
+        return $result
+    }
+    $pythonExeLocal = $Paths["PythonExe"]
+    if (Test-Path -LiteralPath $pythonExeLocal -PathType Leaf) {
+        $oldPythonPath = $env:PYTHONPATH
+        try {
+            $env:PYTHONPATH = $Paths["AppHelperDir"]
+            $lines = & $pythonExeLocal -m lovelylyrics.cli @Arguments 2>&1
+            $result["Output"] = ($lines | Out-String)
+            if ($null -ne $LASTEXITCODE) {
+                $result["ExitCode"] = $LASTEXITCODE
+            }
+            else {
+                $result["ExitCode"] = 0
+            }
+        }
+        catch {
+            Lyl-WriteDetail $_.Exception.Message
+            $result["Output"] = $_.Exception.Message
+        }
+        finally {
+            $env:PYTHONPATH = $oldPythonPath
+        }
+        return $result
+    }
+    return $result
+}
+
+function Lyl-OpenExistingInstall {
+    param(
+        [hashtable]$Paths,
+        [string]$VersionText
+    )
+    if ([string]::IsNullOrEmpty($VersionText)) {
+        Write-Host "Opening lovelylyrics..."
+    }
+    else {
+        Write-Host "Opening lovelylyrics $VersionText..."
+    }
+    $status = Lyl-InvokeInstalledLyly -Paths $Paths -Arguments @("status")
+    $needsStart = $false
+    if ($status["ExitCode"] -ne 0) {
+        $needsStart = $true
+    }
+    if ([string]$status["Output"] -like "*not running*") {
+        $needsStart = $true
+    }
+    if ($needsStart) {
+        $started = Lyl-InvokeInstalledLyly -Paths $Paths -Arguments @("start")
+        $startOut = ([string]$started["Output"]).Trim()
+        if (-not [string]::IsNullOrEmpty($startOut)) {
+            Write-Host $startOut
+        }
+    }
+    $opened = Lyl-InvokeInstalledLyly -Paths $Paths -Arguments @("open")
+    $openedOut = ([string]$opened["Output"]).Trim()
+    if (-not [string]::IsNullOrEmpty($openedOut)) {
+        Write-Host $openedOut
+    }
+    return $true
 }
 
 function Lyl-StopExistingHelper {
@@ -506,6 +612,57 @@ function Invoke-LylInstallerMain {
         }
     }
 
+    $openAfterInstall = $false
+    $installedVersionPath = Join-Path $appDir "VERSION"
+    $installedLylyCmdPath = Join-Path $binDir "lyly.cmd"
+    if ((Test-Path -LiteralPath $installedVersionPath -PathType Leaf) -and (Test-Path -LiteralPath $installedLylyCmdPath -PathType Leaf)) {
+        $installedVersion = "dev"
+        try {
+            $installedText = Get-Content -LiteralPath $installedVersionPath -Raw
+            if ($null -ne $installedText) {
+                $firstInstalledLine = (([string]$installedText -split "`r?`n")[0]).Trim()
+                if (-not [string]::IsNullOrEmpty($firstInstalledLine)) {
+                    $installedVersion = $firstInstalledLine
+                }
+            }
+        }
+        catch {
+            Lyl-WriteDetail $_.Exception.Message
+        }
+        if ($env:LYL_REINSTALL -eq '0') {
+            return (Lyl-OpenExistingInstall -Paths $paths -VersionText $installedVersion)
+        }
+        elseif ($env:LYL_REINSTALL -eq '1') {
+            $openAfterInstall = $true
+        }
+        elseif (-not [string]::IsNullOrEmpty($env:CI)) {
+        }
+        elseif (-not [string]::IsNullOrEmpty($env:LYL_SOURCE)) {
+        }
+        elseif (-not (Lyl-TestInteractiveSession)) {
+        }
+        else {
+            Write-Host "lovelylyrics $installedVersion is already installed."
+            Write-Host "1) Open it   2) Reinstall, then open it"
+            $answer = ""
+            try {
+                $answer = Read-Host "Choose [1/2] (default 1)"
+            }
+            catch {
+                $answer = ""
+            }
+            if ($null -eq $answer) {
+                $answer = ""
+            }
+            if ($answer.Trim() -eq '2') {
+                $openAfterInstall = $true
+            }
+            else {
+                return (Lyl-OpenExistingInstall -Paths $paths -VersionText $installedVersion)
+            }
+        }
+    }
+
     $tempBase = $env:TEMP
     if ([string]::IsNullOrEmpty($tempBase)) {
         $tempBase = [System.IO.Path]::GetTempPath()
@@ -848,6 +1005,13 @@ endlocal & exit /b %ERRORLEVEL%
             Write-Host "Done! Type lyly to open it."
             Write-Host "lovelylyrics $versionText is installed and running in the background."
             Write-Host "Type lyly help to see the other commands."
+            if ($openAfterInstall -and -not $noService) {
+                $openedAfter = Lyl-InvokeInstalledLyly -Paths $paths -Arguments @("open")
+                $openedAfterOut = ([string]$openedAfter["Output"]).Trim()
+                if (-not [string]::IsNullOrEmpty($openedAfterOut)) {
+                    Write-Host $openedAfterOut
+                }
+            }
             return $true
         }
         Write-Host "Sorry - lovelylyrics $versionText is installed, but it didn't start answering within 15 seconds. Type 'lyly logs' in a new PowerShell window (the log file is $logFile)."

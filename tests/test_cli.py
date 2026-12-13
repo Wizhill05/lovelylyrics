@@ -204,12 +204,16 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(cli.INSTALL_SH_URL, seen["args"])
         self.assertIn("| bash", seen["args"])
         self.assertTrue(seen["kw"].get("shell"))
+        # Update must never prompt "open or reinstall?": the installer
+        # child environment carries LYL_REINSTALL=1.
+        self.assertEqual(seen["kw"].get("env", {}).get("LYL_REINSTALL"), "1")
 
     def test_windows_installer_command(self):
         seen = {}
 
         def fake_run(args, **kw):
             seen["args"] = args
+            seen["kw"] = kw
             return SimpleNamespace(returncode=0)
 
         with mock.patch.object(sys, "platform", "win32"), \
@@ -220,6 +224,21 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(cli.INSTALL_PS1_URL, joined)
         self.assertIn("irm", joined)
         self.assertIn("iex", joined)
+        self.assertEqual(seen["kw"].get("env", {}).get("LYL_REINSTALL"), "1")
+
+    def test_update_child_env_forces_reinstall(self):
+        seen = {}
+
+        def fake_run(args, **kw):
+            seen["kw"] = kw
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LYL_REINSTALL", None)
+            self.assertEqual(cli._run_update_installer(), 0)
+        env = seen["kw"].get("env") or {}
+        self.assertEqual(env.get("LYL_REINSTALL"), "1")
 
 
 class ServiceControlTests(unittest.TestCase):
