@@ -559,6 +559,17 @@ def lan_address() -> str:
     return ""
 
 
+def lan_firewall_note(port) -> str:
+    """What may still stand between another device and the LAN port on this system."""
+    if hasattr(sys, "getandroidapilevel") or os.environ.get("LYL_ANDROID_TOKEN"):
+        return ""
+    if sys.platform == "win32":
+        return "If Windows Firewall asks, allow lovelylyrics on private networks."
+    if sys.platform == "darwin":
+        return "If macOS asks whether to accept incoming connections, choose Allow."
+    return f"If the other device cannot connect, allow TCP port {port} in this computer's firewall."
+
+
 def cookie_value(req, name) -> str:
     for part in req.header("cookie").split(";"):
         k, sep, value = part.partition("=")
@@ -942,7 +953,7 @@ class Helper:
         error = self.lan_error
         if on and not ip:
             error = "This device has no local network address. Join a Wi-Fi network."
-        return {"on": on, "port": self.s.lan_port, "error": error,
+        return {"on": on, "port": self.s.lan_port, "error": error, "note": lan_firewall_note(self.s.lan_port),
                 "url": f"http://{ip}:{self.s.lan_port}/join/{self.lan_key}" if ip else "",
                 "viewers": sum(1 for p in self.pages if not p.local)}
 

@@ -66,6 +66,8 @@ this device's own loopback port get the switch. When on:
   `http://<the Host it asked for>`. Pages from other devices get the same messages as a local
   page, and can press the same buttons (play/pause, seek, timing), but they never see the key or
   the switch, and they cannot turn sharing off or make a new link. `/bridge/…` is 404 there.
+- On a computer the OS firewall still applies: Windows and macOS ask once whether to allow
+  incoming connections, and on Linux a firewall such as ufw may need the port opened.
 - The traffic is plain HTTP, as for any device on your Wi-Fi: someone who can watch your network
   can see the lyrics, the song and the key. Use it on networks you trust.
 

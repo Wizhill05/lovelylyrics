@@ -115,6 +115,14 @@ Timing fixes are saved per song by the helper and come back the next time that s
 Page settings (theme, frame cap, rude-word filter, a default timing for all songs) are kept in the
 browser.
 
+### On another screen
+
+Settings → *Show on another screen* → *Share on this Wi-Fi* lets a phone, tablet, TV or another
+computer on the same network show the lyrics while this device plays: open the link it shows
+(`http://<this device's address>:47524/join/<key>`) in that device's browser. It is off until you
+turn it on, works on the local network only, and *New link* locks out everyone using the old link.
+Your firewall may ask once. Details: [SECURITY.md](SECURITY.md#sharing-on-the-local-network).
+
 ## Configuration
 
 Optional: `~/.config/lovelylyrics/config.json`
@@ -128,6 +136,7 @@ Optional: `~/.config/lovelylyrics/config.json`
 }
 ```
 
+- `lan_port`: the port for *Show on another screen* (default: `port` + 1).
 - `players`: preferred players, in order, used when several are playing.
 - `save_lyrics`: keep found lyrics as `.lrc` files for offline use. When off, they go to a cache.
 

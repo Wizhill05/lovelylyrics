@@ -112,7 +112,8 @@ export class SettingsPanel {
             const n = Number(lan.viewers) || 0;
             note.textContent = "Open this link in a browser on a phone, tablet, TV or computer on the same Wi-Fi. "
                 + "Anyone with the link can watch and control playback; \u201cNew link\u201d locks them out. "
-                + (n ? `${n} other screen${n === 1 ? "" : "s"} watching.` : "");
+                + (n ? `${n} other screen${n === 1 ? "" : "s"} watching.` : "")
+                + (lan.note ? " " + lan.note : "");
         } else {
             note.textContent = "Lets another device on the same Wi-Fi show these lyrics while this one plays.";
         }
