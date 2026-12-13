@@ -214,7 +214,7 @@ def _stop_pid(pid):
     if not pid:
         return False
     if _platform() == "win32":
-        r = _run_cmd(["taskkill", "/PID", str(pid), "/F"], timeout=15)
+        r = _run_cmd(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=15)
         return r.returncode == 0
     try:
         os.kill(pid, signal.SIGTERM)
@@ -378,12 +378,36 @@ def _windows_service_start():
     return _start_detached()
 
 
+def _wait_until_quiet(timeout=3.0, interval=0.2):
+    """True once nothing answers as the helper on our port."""
+    deadline = time.monotonic() + timeout
+    while probe_helper() is not None:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(interval)
+    return True
+
+
+def _windows_end_task():
+    """End the scheduled task, then make sure the helper really exited.
+
+    The task runs the venv's pythonw.exe, which is a small launcher that starts the real
+    interpreter as a child; schtasks /End stops only the launcher. So if a helper still
+    answers on our port afterwards, stop the process listening there."""
+    r = _run_cmd(["schtasks", "/End", "/TN", WINDOWS_TASK])
+    if _wait_until_quiet():
+        return True  # nothing answers any more, whatever /End returned
+    pid = _pid_on_port(configured_port())
+    if pid is not None and probe_helper() is not None:
+        _stop_pid(pid)
+    return _wait_until_quiet(timeout=5.0)
+
+
 def _windows_service_stop():
     if shutil.which("schtasks"):
         q = _run_cmd(["schtasks", "/Query", "/TN", WINDOWS_TASK], timeout=15)
         if q.returncode == 0:
-            r = _run_cmd(["schtasks", "/End", "/TN", WINDOWS_TASK])
-            if r.returncode == 0:
+            if _windows_end_task():
                 return True
     return _stop_detached()
 
@@ -392,7 +416,7 @@ def _windows_service_restart():
     if shutil.which("schtasks"):
         q = _run_cmd(["schtasks", "/Query", "/TN", WINDOWS_TASK], timeout=15)
         if q.returncode == 0:
-            _run_cmd(["schtasks", "/End", "/TN", WINDOWS_TASK])
+            _windows_end_task()
             r = _run_cmd(["schtasks", "/Run", "/TN", WINDOWS_TASK])
             if r.returncode == 0:
                 return True
@@ -593,6 +617,38 @@ def _remove_tree(path):
     return _remove(path)
 
 
+def _windows_remove_after_exit(targets):
+    """Start a hidden PowerShell that waits for this process to exit, then deletes targets."""
+    quoted = []
+    for t in targets:
+        try:
+            resolved = t.resolve()
+        except OSError:
+            return False
+        if resolved == Path.home() or len(resolved.parts) < 3:
+            print(f"Refusing to remove a suspicious path: {resolved}")
+            return False
+        quoted.append("'" + str(resolved).replace("'", "''") + "'")
+    script = (f"Wait-Process -Id {os.getpid()} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; "
+              f"foreach ($p in @({', '.join(quoted)})) {{ for ($i = 0; $i -lt 10 -and (Test-Path -LiteralPath $p); $i++) "
+              "{ Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue; "
+              "if (Test-Path -LiteralPath $p) { Start-Sleep -Seconds 1 } } }")
+    shell = shutil.which("powershell") or shutil.which("pwsh")
+    if not shell:
+        return False
+    flags = (getattr(subprocess, "DETACHED_PROCESS", 0x8)
+             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+             | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    try:
+        subprocess.Popen([shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                          "-WindowStyle", "Hidden", "-Command", script],
+                         cwd=str(Path.home()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+    except OSError:
+        return False
+    return True
+
+
 def _remove_service():
     plat = _platform()
     if plat == "linux":
@@ -627,10 +683,14 @@ def cmd_uninstall(yes=False, purge=False):
     _remove_service()
     ok = True
     bindir = paths.bin_dir()
-    names = ["lyly.cmd"] if _platform() == "win32" else ["lyly", "LYLY"]
-    for name in names:
-        ok = _remove(bindir / name) and ok
-    ok = _remove_tree(paths.app_dir()) and ok
+    if _platform() == "win32":
+        # This very command runs from the app folder's Python (and lyly.cmd), which Windows
+        # will not delete while in use: remove them once this process has exited.
+        ok = _windows_remove_after_exit([paths.app_dir(), bindir / "lyly.cmd"]) and ok
+    else:
+        for name in ("lyly", "LYLY"):
+            ok = _remove(bindir / name) and ok
+        ok = _remove_tree(paths.app_dir()) and ok
     ok = _remove_tree(paths.cache_dir()) and ok
     if _platform() == "darwin":
         ok = _remove_tree(Path.home() / "Library" / "Logs" / "lovelylyrics") and ok

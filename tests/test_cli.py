@@ -296,7 +296,8 @@ class ServiceControlTests(unittest.TestCase):
         with mock.patch.object(sys, "platform", "win32"), \
                 mock.patch.object(cli.shutil, "which", return_value="schtasks"), \
                 mock.patch.object(cli, "_run_cmd", side_effect=fake_run), \
-                mock.patch.object(cli, "_start_detached", return_value=True):
+                mock.patch.object(cli, "_start_detached", return_value=True), \
+                mock.patch.object(cli, "probe_helper", return_value=None):
             self.assertTrue(cli._windows_service_start())
             self.assertTrue(cli._windows_service_stop())
             self.assertTrue(cli._windows_service_restart())
@@ -304,6 +305,26 @@ class ServiceControlTests(unittest.TestCase):
         flat = [" ".join(c) for c in calls]
         self.assertTrue(any(f"/Run /TN {cli.WINDOWS_TASK}" in c for c in flat))
         self.assertTrue(any(f"/End /TN {cli.WINDOWS_TASK}" in c for c in flat))
+
+    def test_windows_stop_kills_the_child_left_by_the_venv_launcher(self):
+        # schtasks /End stops only the venv's pythonw launcher; the real helper keeps answering.
+        answering = ["1.0"]
+        killed = []
+
+        def fake_run(args, timeout=30):
+            if args[0] == "taskkill":
+                killed.append(args)
+                answering.clear()
+            return fake_result(0, "")
+
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(cli.shutil, "which", return_value="schtasks"), \
+                mock.patch.object(cli, "_run_cmd", side_effect=fake_run), \
+                mock.patch.object(cli, "_pid_on_port", return_value=4242), \
+                mock.patch.object(cli, "probe_helper", side_effect=lambda *a: answering[0] if answering else None), \
+                mock.patch.object(cli.time, "sleep"):
+            self.assertTrue(cli._windows_service_stop())
+        self.assertEqual(killed, [["taskkill", "/PID", "4242", "/T", "/F"]])
 
 
 class UninstallTests(unittest.TestCase):

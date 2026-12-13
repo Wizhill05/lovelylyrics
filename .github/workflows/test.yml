@@ -118,7 +118,7 @@ jobs:
       - name: lyly uninstall
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          lyly uninstall
+          lyly uninstall --yes
           hash -r || true
           test ! -e "$HOME/Library/Application Support/lovelylyrics/app"
           if command -v lyly >/dev/null 2>&1; then
@@ -236,10 +236,13 @@ jobs:
         shell: pwsh
         run: |
           $lyl = Join-Path $env:LOCALAPPDATA "lovelylyrics\bin\lyly.cmd"
-          & $lyl uninstall
+          & $lyl uninstall --yes
           if ($LASTEXITCODE -ne 0) { throw "lyly uninstall failed" }
           $appDir = Join-Path $env:LOCALAPPDATA "lovelylyrics\app"
+          # the app folder is removed by a helper process once lyly has exited
+          for ($i = 0; $i -lt 20 -and (Test-Path -LiteralPath $appDir); $i++) { Start-Sleep -Seconds 1 }
           if (Test-Path -LiteralPath $appDir) { throw "app folder should be gone after uninstall" }
+          if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA "lovelylyrics\bin\lyly.cmd")) { throw "lyly.cmd should be gone after uninstall" }
           $task = Get-ScheduledTask -TaskName "lovelylyrics" -ErrorAction SilentlyContinue
           if ($task) { throw "scheduled task should be gone after uninstall" }
           $shortcutPath = Join-Path ([Environment]::GetFolderPath("Startup")) "lovelylyrics.lnk"
