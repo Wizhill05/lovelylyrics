@@ -4,6 +4,7 @@ export const THEMES = [
     { id: "brat", label: "Brat", sublabel: "Minimal: the current word only", load: () => import("./brat.js") },
     { id: "sheet", label: "Lyric sheet", sublabel: "The whole song, line by line", load: () => import("./sheet.js") },
     { id: "chalk", label: "Chalk", sublabel: "Hand-drawn words that act", load: () => import("./chalk.js") },
+    { id: "classic", label: "Classic", sublabel: "Cover, controls and the lyric sheet", load: () => import("./classic.js") },
 ];
 
 export async function loadTheme(id) {

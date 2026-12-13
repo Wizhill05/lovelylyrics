@@ -29,6 +29,13 @@ for name, extra in (("song", ""), ("second", "zebra ")):
         rows.append(f"[{stamp(t)}]" + " ".join(f"<{stamp(t + j * 0.3)}>{w}" for j, w in enumerate(line)))
     open(f"{sys.argv[1]}/{name}.lrc", "w").write("\n".join(rows) + "\n")
     open(f"{sys.argv[1]}/{name}.mp3", "w").close()
+# A made-up cover: a diagonal colour gradient, written as a plain PNG.
+import struct, zlib
+W = H = 64
+raw = b"".join(b"\0" + bytes(c for x in range(W) for c in (40 + 3 * x, 30 + 2 * y, 200 - 2 * x - y)) for y in range(H))
+chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+open(f"{sys.argv[1]}/cover.png", "wb").write(png)
 PY
 
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')

@@ -234,6 +234,49 @@ try {
             const now = await page.evaluate(() => window.lovelylyrics.backend.activeLineIndex);
             check("sheet: clicking a line seeks there", Math.abs(now - target) <= 1, `clicked ${target}, now ${now}`);
         }
+        if (t === "classic") {
+            control({ set: { art: `file://${outDir}/music/cover.png` } });
+            await waitFor(page, () => document.querySelector(".sheet-cover")?.complete && document.querySelector(".sheet-cover").naturalWidth > 0);
+            await sleep(800);
+            await page.screenshot({ path: `${outDir}/classic.png` });
+            const c = await page.evaluate(() => {
+                const b = window.lovelylyrics.backend;
+                const row = document.querySelector(".wl-row .wl-active")?.closest(".wl-row");
+                const orb = document.querySelector(".classic-orb canvas");
+                return {
+                    idx: row ? Number(row.dataset.index) : -9, want: b.activeLineIndex,
+                    shellHidden: getComputedStyle(document.querySelector(".transport")).display === "none",
+                    pill: document.querySelector(".classic-pill")?.textContent,
+                    orbDrawn: orb ? orb.getContext("2d").getImageData(orb.width / 2, orb.height / 2, 1, 1).data[3] > 0 : false,
+                    angle: document.querySelector(".classic-orb").style.transform,
+                };
+            });
+            check("classic: the sung line is the active one", c.idx === c.want, `${c.idx} vs ${c.want}`);
+            check("classic: the shell's controls give way to the theme's own", c.shellHidden);
+            check("classic: the status pill says word sync", /WORD/.test(c.pill || ""), c.pill);
+            check("classic: the cover glow is drawn", c.orbDrawn);
+            await sleep(500);
+            const angle2 = await page.$eval(".classic-orb", (e) => e.style.transform);
+            check("classic: the glow turns while the song plays", angle2 !== c.angle, `${c.angle} -> ${angle2}`);
+            await page.click(".classic-play");
+            await waitFor(page, () => !window.lovelylyrics.backend.isPlaying);
+            await sleep(400);
+            const a1 = await page.$eval(".classic-orb", (e) => e.style.transform);
+            await sleep(600);
+            const a2 = await page.$eval(".classic-orb", (e) => e.style.transform);
+            check("classic: its play button pauses, and the glow stops", a1 === a2 && !(await page.evaluate(() => window.lovelylyrics.backend.isPlaying)), `${a1} vs ${a2}`);
+            await page.click(".classic-play");
+            await waitFor(page, () => window.lovelylyrics.backend.isPlaying);
+            const box = await page.$eval(".classic-seek", (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+            await page.mouse.click(box.x + box.w * 0.5, box.y + box.h / 2);
+            const ok2 = await waitFor(page, () => Math.abs(window.lovelylyrics.backend.audioPosNs / 1e9 - 100) < 3, 4000);
+            check("classic: clicking the seek bar seeks", ok2, `${(await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / 1e9)).toFixed(1)} s`);
+            await page.setViewport({ width: 600, height: 800 });
+            await sleep(300);
+            check("classic: narrow screens get the shell's controls back", await page.$eval(".transport", (e) => getComputedStyle(e).display !== "none"));
+            await page.screenshot({ path: `${outDir}/classic-narrow.png` });
+            await page.setViewport({ width: 1280, height: 800 });
+        }
         const fps = await page.evaluate(() => window.lovelylyrics.fps);
         results.push(`info theme ${t}: ~${fps.toFixed(0)} fps in headless software rendering (not meaningful for real screens)`);
     }

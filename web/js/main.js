@@ -86,6 +86,7 @@ async function setTheme(id) {
     themeId = id;
     theme = new Cls(stage, { backend, settings, conn, requestRender, wake });
     document.body.classList.toggle("light", Boolean(Cls.light));
+    document.body.classList.toggle("own-transport", Boolean(Cls.ownTransport));
     $("theme-label").textContent = Cls.label;
     buildThemeMenu();
     theme.update("all");
