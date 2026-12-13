@@ -7,6 +7,12 @@ One loopback port serves three things:
                 KEY is secret; returns 404 where a media source runs in-process
   /cover/TOKEN/N  the cover of the current song when the player gave a local file
 
+Sharing on the local network (off unless the user turns it on in the page's settings): a second
+listener on 0.0.0.0:<port+1> serves the same page to other devices on the same Wi-Fi. See
+"Sharing on the local network" in SECURITY.md: only non-public peers, a Host that is a non-public
+IPv4 literal (no names, so no DNS rebinding), and a secret key, handed over as a link
+(/join/KEY sets a cookie), that every request on that port must carry.
+
 Security model (see SECURITY.md): any web site the user visits can try to reach this port, so
   * we listen on the loopback addresses only (127.0.0.1 and ::1, so another local account
     cannot take ::1 and serve a page at the trusted localhost origin),
@@ -72,6 +78,12 @@ PLAYER_NAME_RE = re.compile(
     r"|android:[A-Za-z0-9_.\-]{1,200})$")
 PLAYERS_PREF_RE = re.compile(r"^[A-Za-z0-9_.\-, ]{0,500}$")
 SEQ_RE = re.compile(r"^[A-Za-z0-9_\-]{1,24}$")
+LAN_KEY_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"   # no l, o, 0, 1: easy to type from a screen
+LAN_KEY_LEN = 10                                         # 50 bits, with at most LAN_MAX_FAILS guesses a minute
+LAN_KEY_RE = re.compile(r"^[a-z2-9]{%d}$" % LAN_KEY_LEN)
+LAN_COOKIE = "lyl_lan"
+LAN_MAX_FAILS = 10          # wrong keys per peer address per LAN_FAIL_WINDOW
+LAN_FAIL_WINDOW = 60
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -79,10 +91,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 class Settings:
     def __init__(self, port=DEFAULT_PORT, players="", save_lyrics=True, lyrics_dir="",
-                 offsets_file="", bridge="", web_dir=""):
+                 offsets_file="", bridge="", web_dir="", lan_port=None, lan_file=""):
         self.port = int(port)
         if not 1 <= self.port <= 65535:
             raise ValueError("port must be 1..65535")
+        self.lan_port = int(lan_port) if lan_port else (self.port + 1 if self.port < 65535 else self.port - 1)
+        if not 1 <= self.lan_port <= 65535 or self.lan_port == self.port:
+            raise ValueError("lan_port must be 1..65535 and not the same as port")
+        self.lan_file = lan_file or str(paths.data_dir() / "lan.json")
         if not PLAYERS_PREF_RE.match(players or ""):
             raise ValueError("players: only letters, digits, '.', '_', '-', ',' and spaces")
         self.players = players or ""
@@ -128,6 +144,8 @@ def load_settings(argv=None) -> Settings:
     ap.add_argument("--offsets-file")
     ap.add_argument("--bridge", help="path of the lyricBridge program")
     ap.add_argument("--web-dir")
+    ap.add_argument("--lan-port", type=int, help="port for sharing on the local network (default: port + 1)")
+    ap.add_argument("--lan-file", help="where the local-network sharing switch and key are kept")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO, format="%(levelname)s %(message)s")
@@ -154,6 +172,8 @@ def load_settings(argv=None) -> Settings:
             offsets_file=pick(a.offsets_file, "offsets_file", ""),
             bridge=pick(a.bridge, "bridge", ""),
             web_dir=pick(a.web_dir, "web_dir", ""),
+            lan_port=pick(a.lan_port, "lan_port", None),
+            lan_file=pick(a.lan_file, "lan_file", ""),
         )
     except (ValueError, TypeError) as exc:
         ap.error(str(exc))
@@ -474,7 +494,7 @@ async def read_request(reader):
     return Request(parts[0], parts[1], headers)
 
 
-STATUS_TEXT = {200: "OK", 304: "Not Modified", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
+STATUS_TEXT = {200: "OK", 303: "See Other", 304: "Not Modified", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
                405: "Method Not Allowed", 426: "Upgrade Required", 503: "Service Unavailable"}
 
 
@@ -494,14 +514,78 @@ def response(status, body=b"", ctype="text/plain; charset=utf-8", extra=None):
     return head.encode("latin-1") + b"\r\n" + body
 
 
+# ---- Sharing on the local network ------------------------------------------------------------
+
+def new_lan_key() -> str:
+    return "".join(secrets.choice(LAN_KEY_ALPHABET) for _ in range(LAN_KEY_LEN))
+
+
+def _non_public_ipv4(text):
+    try:
+        ip = ipaddress.IPv4Address(text)
+    except ValueError:
+        return None
+    if ip.is_global or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+        return None
+    return ip
+
+
+def lan_peer_ok(addr) -> bool:
+    """Someone on this network (private, link-local, CGNAT/Tailscale, loopback), not the internet."""
+    return _non_public_ipv4(str(addr)) is not None
+
+
+def lan_host_ok(host: str, port: int) -> bool:
+    """Host must be a non-public IPv4 literal with our LAN port: a name could be rebound."""
+    name, sep, p = host.rpartition(":")
+    return bool(sep) and p == str(port) and _non_public_ipv4(name) is not None
+
+
+def lan_address() -> str:
+    """This device's address on the local network, or "" when it has none (no Wi-Fi).
+    Connecting a UDP socket sends nothing; it only asks the OS which address it would use."""
+    for probe in ("192.168.0.1", "10.0.0.1", "8.8.8.8"):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((probe, 9))
+            ip = s.getsockname()[0]
+        except OSError:
+            continue
+        finally:
+            s.close()
+        parsed = _non_public_ipv4(ip)
+        if parsed is not None and not parsed.is_loopback:
+            return ip
+    return ""
+
+
+def cookie_value(req, name) -> str:
+    for part in req.header("cookie").split(";"):
+        k, sep, value = part.partition("=")
+        if sep and k.strip() == name:
+            return value.strip()
+    return ""
+
+
+LAN_REFUSED_HTML = b"""<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lovelylyrics</title>
+<body style="font:16px system-ui,sans-serif;background:#07090d;color:#fff;padding:24px;max-width:34em">
+<h1 style="font-size:20px">Open the link from the other device</h1>
+<p>This page needs the full link shown in lovelylyrics under Settings &rarr; Show on another screen
+(it ends in <code>/join/</code> and a key). If you made a new link there, the old one stops working.</p>
+"""
+
+
 # ---- The helper -----------------------------------------------------------------------------
 
 class Page:
     """One connected web page."""
 
-    def __init__(self, sock, origin):
+    def __init__(self, sock, origin, local=True):
         self.sock = sock
         self.origin = origin
+        self.local = local      # False: another device, through the local-network listener
         self.queue = asyncio.Queue(maxsize=64)
         self.tokens = 30.0
         self.stamp = time.monotonic()
@@ -592,6 +676,12 @@ class Helper:
         self._accept_log_at = 0.0
         self._timers = {}
         self._stopping = False
+        self.lan_server = None                  # the 0.0.0.0 listener while sharing is on
+        self.lan_want = False
+        self.lan_key = ""
+        self.lan_error = ""
+        self._lan_lock = None
+        self._lan_fails = {}                    # peer address -> times of wrong keys
 
     # -- startup ----------------------------------------------------------------------------
 
@@ -733,6 +823,9 @@ class Helper:
                 server6.close()
             raise
         self.servers = [s for s in (self.server, server6) if s]
+        self._lan_lock = asyncio.Lock()
+        if self._load_lan():
+            await self.set_lan(True)
         if server6:
             log.info("lovelylyrics %s on http://127.0.0.1:%d/ and http://[::1]:%d/",
                      VERSION, self.s.port, self.s.port)
@@ -769,13 +862,107 @@ class Helper:
                 pass
         for srv in self.servers or ([self.server] if self.server else []):
             srv.close()
+        if self.lan_server is not None:
+            self.lan_server.close()
+            self.lan_server = None
 
     # -- the bridge process -----------------------------------------------------------------
 
     def set_bridge_state(self, state):
         if state != self.bridge_state:
             self.bridge_state = state
-            self.broadcast(self.status_msg())
+            self.broadcast_status()
+
+    # -- sharing on the local network ------------------------------------------------------
+
+    def _load_lan(self) -> bool:
+        """Reads the saved switch and key (making a key the first time); True when it was on."""
+        try:
+            data = json.loads(Path(self.s.lan_file).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        key = data.get("key")
+        self.lan_key = key if isinstance(key, str) and LAN_KEY_RE.match(key) else new_lan_key()
+        return data.get("on") is True
+
+    def _save_lan(self):
+        path = Path(self.s.lan_file)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"on": self.lan_want, "key": self.lan_key}, f)
+            os.replace(tmp, path)
+        except OSError as exc:
+            log.warning("could not save the local-network setting: %s", exc)
+
+    def _drop_lan_pages(self):
+        for p in list(self.pages):
+            if not p.local:
+                asyncio.ensure_future(p.sock.close())
+
+    async def set_lan(self, on, new_key=False):
+        """Turn sharing on the local network on or off (and/or make a new key, which
+        disconnects every other device). Saved, so it survives a restart."""
+        if self._lan_lock is None:
+            self._lan_lock = asyncio.Lock()
+        async with self._lan_lock:
+            if not self.lan_key:
+                self._load_lan()
+            if new_key:
+                self.lan_key = new_lan_key()
+                self._drop_lan_pages()
+            self.lan_want = bool(on)
+            self.lan_error = ""
+            if on and self.lan_server is None:
+                try:
+                    self.lan_server = await asyncio.start_server(
+                        lambda r, w: self.handle(r, w, lan=True), "0.0.0.0", self.s.lan_port,
+                        limit=MAX_HEAD * 2, reuse_address=True)
+                    log.info("sharing on the local network: port %d (%s)",
+                             self.s.lan_port, lan_address() or "no network address yet")
+                except OSError as exc:
+                    self.lan_want = False
+                    self.lan_error = f"Could not use port {self.s.lan_port}: {exc.strerror or exc}"
+                    log.error("cannot share on the local network: %s", self.lan_error)
+            elif not on and self.lan_server is not None:
+                self.lan_server.close()
+                self.lan_server = None
+                self._drop_lan_pages()
+                log.info("stopped sharing on the local network")
+            self._save_lan()
+        self.broadcast_status()
+
+    def lan_status(self):
+        on = self.lan_server is not None
+        ip = lan_address() if on else ""
+        error = self.lan_error
+        if on and not ip:
+            error = "This device has no local network address. Join a Wi-Fi network."
+        return {"on": on, "port": self.s.lan_port, "error": error,
+                "url": f"http://{ip}:{self.s.lan_port}/join/{self.lan_key}" if ip else "",
+                "viewers": sum(1 for p in self.pages if not p.local)}
+
+    def _lan_key_ok(self, peer_ip, given) -> bool:
+        """Checks a key from a link or cookie, allowing each address LAN_MAX_FAILS
+        wrong ones per LAN_FAIL_WINDOW (an empty one is not a guess)."""
+        if not given:
+            return False
+        now = time.monotonic()
+        fails = [t for t in self._lan_fails.get(peer_ip, ()) if now - t < LAN_FAIL_WINDOW]
+        if len(fails) >= LAN_MAX_FAILS:
+            self._lan_fails[peer_ip] = fails
+            return False
+        if self.lan_key and hmac.compare_digest(given.encode("utf-8", "replace"), self.lan_key.encode()):
+            return True
+        fails.append(now)
+        self._lan_fails[peer_ip] = fails
+        if len(self._lan_fails) > 256:
+            self._lan_fails.pop(next(iter(self._lan_fails)))
+        return False
 
     async def run_bridge(self):
         while not self._stopping:
@@ -1083,6 +1270,13 @@ class Helper:
                 self.set_offset(msg["trackId"], ms)
         elif cmd == "sync":
             self.send_state(page)
+        elif cmd == "lan" and page.local:
+            on = msg.get("on")
+            if isinstance(on, bool) or msg.get("newKey") is True:
+                self.loop.create_task(self.set_lan(self.lan_want if on is None else on,
+                                                   new_key=msg.get("newKey") is True))
+            else:
+                page.push(self.status_msg(page))   # just asking: the address may have changed
 
     def page_command(self, page, cmd, msg):
         seq = msg.get("seq")
@@ -1120,11 +1314,18 @@ class Helper:
 
     # -- pages ------------------------------------------------------------------------------
 
-    def status_msg(self):
-        return json.dumps({"type": "status", "bridge": self.bridge_state})
+    def status_msg(self, page=None):
+        msg = {"type": "status", "bridge": self.bridge_state}
+        if page is not None and page.local:
+            msg["lan"] = self.lan_status()   # the link is the key: only for this device's own pages
+        return json.dumps(msg)
+
+    def broadcast_status(self):
+        for p in list(self.pages):
+            p.push(self.status_msg(p))
 
     def send_state(self, page):
-        page.push(self.status_msg())
+        page.push(self.status_msg(page))
         page.push(self.page_tick())
         page.push(self.lyric_msg())
         page.push(self.offset_msg())
@@ -1139,6 +1340,8 @@ class Helper:
         pinger = self.loop.create_task(page.pinger())
         page.push(json.dumps({"type": "hello", "app": "lovelylyrics", "version": VERSION, "protocol": PROTOCOL}))
         self.send_state(page)
+        if not page.local:
+            self.broadcast_status()   # the viewer count on this device's own pages
         try:
             while not page.sock.closed:
                 text = await page.sock.recv()
@@ -1153,6 +1356,8 @@ class Helper:
             await page.sock.close()
             writer.cancel()
             pinger.cancel()
+            if not page.local and not self._stopping:
+                self.broadcast_status()
 
     # -- timers -----------------------------------------------------------------------------
 
@@ -1167,7 +1372,7 @@ class Helper:
 
     # -- connections ------------------------------------------------------------------------
 
-    async def handle(self, reader, writer):
+    async def handle(self, reader, writer, lan=False):
         # Cap connections that have not finished their request head: a new one
         # past the cap closes the oldest pending one (a silent flood then only
         # ever strands itself, never a real page).
@@ -1184,7 +1389,10 @@ class Helper:
                 except Exception:
                     pass
         try:
-            await self._handle(reader, writer, token)
+            if lan:
+                await self._handle_lan(reader, writer, token)
+            else:
+                await self._handle(reader, writer, token)
         except Exception:
             log.exception("request failed")
         finally:
@@ -1222,6 +1430,65 @@ class Helper:
         except (asyncio.TimeoutError, ConnectionError):
             pass
 
+    async def _handle_lan(self, reader, writer, token=None):
+        """A request on the local-network listener: another device on this Wi-Fi."""
+        peer = writer.get_extra_info("peername")
+        if self.lan_server is None or not peer or not lan_peer_ok(peer[0]):
+            self._pending.pop(token, None)
+            return  # sharing is off, or someone from outside the local network: just close
+        req = await read_request(reader)
+        self._pending.pop(token, None)
+        if not req:
+            if not writer.is_closing():
+                writer.write(response(400, b"bad request\n"))
+            return
+        host = req.header("host").lower()
+        if not lan_host_ok(host, self.s.lan_port):
+            writer.write(response(403, b"wrong host: open the address shown in lovelylyrics\n"))
+            return
+        path = req.path
+        if path.startswith("/join/"):
+            if req.method not in ("GET", "HEAD"):
+                writer.write(response(405, b"method not allowed\n", extra={"Allow": "GET, HEAD"}))
+            elif self._lan_key_ok(peer[0], path[len("/join/"):]):
+                writer.write(response(303, b"", extra={
+                    "Location": "/", "Cache-Control": "no-store",
+                    "Set-Cookie": f"{LAN_COOKIE}={self.lan_key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"}))
+            else:
+                writer.write(response(403, LAN_REFUSED_HTML, "text/html; charset=utf-8"))
+        elif not self._lan_key_ok(peer[0], cookie_value(req, LAN_COOKIE)):
+            writer.write(response(403, LAN_REFUSED_HTML, "text/html; charset=utf-8"))
+        elif path == "/ws":
+            await self.upgrade_lan_page(req, reader, writer, host)
+        elif path.startswith("/cover/"):
+            writer.write(self.cover_response(req))
+        elif path.startswith("/bridge/"):
+            writer.write(response(404, b"not found\n"))
+        else:
+            writer.write(self.static_response(req, host))
+        try:
+            await asyncio.wait_for(writer.drain(), 10)
+        except (asyncio.TimeoutError, ConnectionError):
+            pass
+
+    async def upgrade_lan_page(self, req, reader, writer, host):
+        err = self.handshake_error(req)
+        if err:
+            writer.write(response(err, b"websocket only\n"))
+            return
+        origin = req.header("origin")
+        if origin != f"http://{host}":
+            log.warning("refused a local-network page from origin %r", origin[:100])
+            writer.write(response(403, b"origin not allowed\n"))
+            return
+        if len(self.pages) >= MAX_PAGES:
+            writer.write(response(503, b"too many pages\n"))
+            return
+        self.accept(req, writer)
+        await writer.drain()
+        await self.serve_page(Page(wsproto.WebSocket(reader, writer, PAGE_MAX_MESSAGE, idle_timeout=600),
+                                   origin, local=False))
+
     def handshake_error(self, req):
         if req.method != "GET":
             return 405
@@ -1250,11 +1517,9 @@ class Helper:
             # is exactly the desktop one.
             if req is None:
                 return False
-            for part in req.header("cookie").split(";"):
-                name, sep, value = part.partition("=")
-                if sep and name.strip() == "lyl_token":
-                    return hmac.compare_digest(value.strip().encode(), self.android_token.encode())
-            return False
+            value = cookie_value(req, "lyl_token")
+            return bool(value) and hmac.compare_digest(value.encode("utf-8", "replace"),
+                                                       self.android_token.encode())
         return peer_is_same_user(peer[0], peer[1], self.s.port)
 
     async def upgrade_page(self, req, reader, writer):
@@ -1311,13 +1576,14 @@ class Helper:
             extra.update({"Access-Control-Allow-Origin": origin, "Vary": "Origin"})
         return response(200, b"" if req.method == "HEAD" else body, COVER_TYPES[path.suffix.lower()], extra)
 
-    def csp(self):
+    def csp(self, lan_host=None):
         p = self.s.port
+        connect = f"ws://{lan_host}" if lan_host else f"ws://127.0.0.1:{p} ws://localhost:{p}"
         return ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: http: data: blob:; "
-                f"connect-src 'self' ws://127.0.0.1:{p} ws://localhost:{p}; font-src 'self'; object-src 'none'; "
+                f"connect-src 'self' {connect}; font-src 'self'; object-src 'none'; "
                 "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
-    def static_response(self, req):
+    def static_response(self, req, lan_host=None):
         if req.method not in ("GET", "HEAD"):
             return response(405, b"method not allowed\n", extra={"Allow": "GET, HEAD"})
         f = self.static.get(req.path)
@@ -1335,7 +1601,7 @@ class Helper:
             ctype += "; charset=utf-8"
         if f.suffix == ".js" or f.suffix == ".mjs":
             ctype = "text/javascript; charset=utf-8"
-        extra = {"Content-Security-Policy": self.csp(), "X-Frame-Options": "DENY"}
+        extra = {"Content-Security-Policy": self.csp(lan_host), "X-Frame-Options": "DENY"}
         return response(200, b"" if req.method == "HEAD" else body, ctype, extra)
 
 

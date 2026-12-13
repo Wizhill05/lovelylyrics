@@ -168,8 +168,9 @@ def raw_request(port, request, timeout=5.0, address="127.0.0.1"):
     return status, headers, body, data
 
 
-def ws_handshake_headers(port, path="/ws", origin=None, host=None):
+def ws_handshake_headers(port, path="/ws", origin=None, host=None, extra=()):
     return build_request(port, path, host=host, headers=[
+        *extra,
         ("Upgrade", "websocket"),
         ("Connection", "Upgrade"),
         ("Sec-WebSocket-Key", base64.b64encode(b"0123456789abcdef").decode()),
@@ -181,12 +182,12 @@ def ws_handshake_headers(port, path="/ws", origin=None, host=None):
 class WSClient:
     """A tiny hand-written WebSocket client (masked frames, like a browser)."""
 
-    def __init__(self, port, origin=None, host=None, path="/ws", address="127.0.0.1"):
+    def __init__(self, port, origin=None, host=None, path="/ws", address="127.0.0.1", extra=()):
         self.msgs = []
         self.cond = threading.Condition()
         self.closed = threading.Event()
         self.sock = socket.create_connection((address, port), timeout=10)
-        req = ws_handshake_headers(port, path=path, origin=origin, host=host)
+        req = ws_handshake_headers(port, path=path, origin=origin, host=host, extra=extra)
         self.sock.sendall(req)
         head = b""
         self.sock.settimeout(10)
@@ -331,7 +332,7 @@ class WSClient:
 class HelperProcess:
     """The helper as a subprocess with temp web/lyrics/offsets and a free port."""
 
-    def __init__(self, tmp, bridge):
+    def __init__(self, tmp, bridge, extra_args=()):
         self.tmp = Path(tmp)
         self.web = self.tmp / "web"
         self.web.mkdir(parents=True, exist_ok=True)
@@ -354,7 +355,7 @@ class HelperProcess:
              "--bridge", bridge,
              "--web-dir", str(self.web),
              "--lyrics-dir", str(self.lyrics_dir),
-             "--offsets-file", str(self.offsets_file)],
+             "--offsets-file", str(self.offsets_file), *extra_args],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE, text=True)
         threading.Thread(target=self._read_log, daemon=True).start()

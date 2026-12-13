@@ -209,6 +209,9 @@ export class Backend extends EventTarget {
 
         this.seq = 0;
         this.lastSeq = "";
+
+        // Sharing on the local network; null on pages that are not on the playing device.
+        this.lan = null;
     }
 
     // ---- derived state ----------------------------------------------------------------------
@@ -255,6 +258,7 @@ export class Backend extends EventTarget {
             break;
         case "status":
             this.bridge = String(msg.bridge || "");
+            this.lan = msg.lan && typeof msg.lan === "object" ? msg.lan : null;
             this.emit("status");
             break;
         case "tick":

@@ -35,6 +35,8 @@ export class SettingsPanel {
         this.check("Song and controls while the mouse moves", "showTransport");
         this.check("Word theme: lower resolution (faster)", "wordLowRes");
 
+        this.buildLan();
+
         this.info = el("p", "hint");
         root.append(this.info);
         const keys = el("p", "hint");
@@ -47,6 +49,73 @@ export class SettingsPanel {
         host.append(root);
         settings.addEventListener("change", () => this.refresh());
         backend.addEventListener("change", (e) => { if (this.open && e.detail !== "tick") this.refresh(); });
+    }
+
+    // "Show on another screen": the helper serves this page on the local network too.
+    // Only the playing device's own pages get the switch (and the link, which holds the key).
+    buildLan() {
+        const box = el("div", "lan");
+        box.hidden = true;
+        box.append(el("h3", "", "Show on another screen"));
+        const inp = document.createElement("input");
+        inp.type = "checkbox";
+        inp.addEventListener("change", () => {
+            this.lanBusy = true;
+            this.b.send({ cmd: "lan", on: inp.checked });
+        });
+        const l = el("label", "field");
+        l.append(el("span", "", "Share on this Wi-Fi"), inp);
+        const url = el("p", "lan-url");
+        const note = el("p", "hint");
+        const row = el("div", "row");
+        const copy = el("button", "pill", "Copy link");
+        copy.type = "button";
+        copy.addEventListener("click", () => {
+            const text = url.textContent;
+            const done = () => { copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy link"; }, 1500); };
+            if (navigator.clipboard && window.isSecureContext) {
+                navigator.clipboard.writeText(text).then(done, () => this.selectUrl(url));
+            } else {
+                this.selectUrl(url);
+            }
+        });
+        const fresh = el("button", "pill", "New link");
+        fresh.type = "button";
+        fresh.title = "Make a new link; devices using the old one are disconnected";
+        fresh.addEventListener("click", () => this.b.send({ cmd: "lan", newKey: true }));
+        row.append(copy, fresh);
+        box.append(l, url, row, note);
+        this.root.append(box);
+        this.lanParts = { box, inp, url, row, note };
+    }
+
+    selectUrl(node) {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+    }
+
+    renderLan() {
+        const { box, inp, url, row, note } = this.lanParts;
+        const lan = this.b.lan;
+        box.hidden = !lan;
+        if (!lan) return;
+        this.lanBusy = false;
+        inp.checked = Boolean(lan.on);
+        url.textContent = lan.on ? lan.url || "" : "";
+        url.hidden = row.hidden = !(lan.on && lan.url);
+        if (lan.error) {
+            note.textContent = lan.error;
+        } else if (lan.on && lan.url) {
+            const n = Number(lan.viewers) || 0;
+            note.textContent = "Open this link in a browser on a phone, tablet, TV or computer on the same Wi-Fi. "
+                + "Anyone with the link can watch and control playback; \u201cNew link\u201d locks them out. "
+                + (n ? `${n} other screen${n === 1 ? "" : "s"} watching.` : "");
+        } else {
+            note.textContent = "Lets another device on the same Wi-Fi show these lyrics while this one plays.";
+        }
     }
 
     field(label, control) {
@@ -89,6 +158,7 @@ export class SettingsPanel {
 
     refresh() {
         for (const f of this.fields) f();
+        this.renderLan();
         const b = this.b;
         const parts = [];
         parts.push(b.connected ? "Connected to the helper." : "Not connected to the helper.");
@@ -109,6 +179,7 @@ export class SettingsPanel {
         this.open = true;
         this.root.hidden = false;
         this.refresh();
+        if (this.b.lan) this.b.send({ cmd: "lan" });   // the address may have changed (other Wi-Fi)
         this.onOpen();
     }
 

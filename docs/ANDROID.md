@@ -18,6 +18,17 @@ random token per launch, gives it to the helper (`LYL_ANDROID_TOKEN`) and to its
 cookie, and the helper only accepts page WebSockets that carry that cookie. Other apps on the phone
 cannot read the WebView's cookies.
 
+## Showing the lyrics on another screen
+
+Settings (gear chip) → *Show on another screen* → *Share on this Wi-Fi* makes the helper also listen
+on `0.0.0.0:47524`, so a browser on another device on the same Wi-Fi can open the link shown there
+(`http://<phone's Wi-Fi address>:47524/join/<key>`) and follow the phone in sync. It is the same
+shared helper code as on desktop; see "Sharing on the local network" in SECURITY.md. Nothing
+Android-specific is needed: `INTERNET` covers listening, and the network security config only
+governs the app's own outgoing requests. The phone keeps serving while the app runs; Android may
+pause or kill a backgrounded app, so keep lovelylyrics open (it keeps the screen on) for long
+sessions.
+
 ## Layout
 
 ```

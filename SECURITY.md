@@ -5,8 +5,10 @@ browsers let pages open connections to `127.0.0.1`. These are the rules it follo
 
 ## Listening
 
-- It binds to the loopback addresses only: `127.0.0.1` and `[::1]` on the same port, never to
-  `0.0.0.0`, `::`, or a network interface. Other computers cannot reach it. Binding `[::1]` too
+- Its own port binds to the loopback addresses only: `127.0.0.1` and `[::1]`, never to
+  `0.0.0.0`, `::`, or a network interface. Other computers cannot reach it. The one exception is
+  the separate port you open yourself with *Show on another screen* (see
+  [Sharing on the local network](#sharing-on-the-local-network)); it is off unless you turn it on. Binding `[::1]` too
   matters because browsers resolve `localhost` to `::1` first: without it, another local account
   could listen on `[::1]` and serve its own page at the trusted `http://localhost:<port>` origin.
   If `[::1]` is already taken the helper refuses to start; if the machine has no IPv6 loopback
@@ -39,6 +41,33 @@ browsers let pages open connections to `127.0.0.1`. These are the rules it follo
   changes every run. It refuses any request carrying an `Origin` header (browsers always send one
   there), and it compares the key in constant time. On Windows and macOS the music source runs
   inside the helper process, so there is no bridge endpoint at all (`/bridge/…` answers 404).
+
+## Sharing on the local network
+
+Settings → *Show on another screen* → *Share on this Wi-Fi* lets a phone, tablet, TV or computer on
+the same network show the lyrics while this device plays. It is off by default, and only pages on
+this device's own loopback port get the switch. When on:
+
+- A second listener opens on `0.0.0.0:<port + 1>` (47524 by default; `lan_port` in config.json).
+  The loopback port does not change. Turning sharing off closes that listener and disconnects
+  every other device. The switch and the key are kept in `lan.json` in the data folder (mode 0600).
+- Connections from public (internet-routable) addresses are closed without an answer; private,
+  link-local and CGNAT/Tailscale addresses are let through. Nothing is forwarded, tunnelled or
+  announced: the other device has to be on the same network and open the link itself.
+- `Host` must be a non-public IPv4 literal with that port. A host *name* is refused, so DNS
+  rebinding does not work here either.
+- Every request needs a 10-character random key (about 50 bits). The link shown in settings,
+  `http://<this device's address>:<port>/join/<key>`, stores it in an `HttpOnly`, `SameSite=Lax`
+  cookie and redirects to the page. Without the cookie every path answers with a short "open the
+  link" page. Each address gets 10 wrong keys a minute; after that it is refused (right key
+  included) until the minute is up. *New link* makes a new key and disconnects everyone using
+  the old one.
+- The page WebSocket on that port needs the cookie and an `Origin` of exactly
+  `http://<the Host it asked for>`. Pages from other devices get the same messages as a local
+  page, and can press the same buttons (play/pause, seek, timing), but they never see the key or
+  the switch, and they cannot turn sharing off or make a new link. `/bridge/…` is 404 there.
+- The traffic is plain HTTP, as for any device on your Wi-Fi: someone who can watch your network
+  can see the lyrics, the song and the key. Use it on networks you trust.
 
 ## What a page can make the helper do
 

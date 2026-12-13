@@ -37,6 +37,22 @@ if [ -f "$PLAYER" ]; then
   adb shell dumpsys media_session | head -80 > "$OUT/media_session.txt"
 fi
 
+# 4) sharing on the local network: switch it on the way the settings panel saves it, restart,
+#    then open the link from the runner (through adb forward) as another device would
+KEY=ci2test3ab
+printf '{"on": true, "key": "%s"}' "$KEY" | adb shell "run-as $PKG sh -c 'mkdir -p files/data && cat > files/data/lan.json && cat files/data/lan.json'"
+adb shell am force-stop "$PKG"
+adb shell am start -W -n "$PKG/.MainActivity"
+sleep 20
+adb forward tcp:47524 tcp:47524
+{
+  echo "--- without the key"; curl --noproxy '*' -si http://127.0.0.1:47524/ | head -3
+  echo "--- /join/<key>"; curl --noproxy '*' -si "http://127.0.0.1:47524/join/$KEY" | head -8
+  echo "--- with the cookie"; curl --noproxy '*' -si -b "lyl_lan=$KEY" http://127.0.0.1:47524/ | head -12
+  echo "--- listening sockets"; adb shell "cat /proc/net/tcp | grep -i ':B9A4 '"
+} > "$OUT/lan.txt" 2>&1
+shot 4-lan-on
+
 adb shell run-as "$PKG" sh -c 'ls -laR files | head -100' > "$OUT/files.txt" 2>&1
 adb shell "run-as $PKG sh -c 'echo GET / | toybox nc 127.0.0.1 47523 | head -5'" > "$OUT/helper-http.txt" 2>&1
 adb logcat -d > "$OUT/logcat.txt"
