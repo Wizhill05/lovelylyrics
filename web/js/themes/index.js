@@ -6,6 +6,7 @@ export const THEMES = [
     { id: "chalk", label: "Chalk", sublabel: "Hand-drawn words that act", load: () => import("./chalk.js") },
     { id: "classic", label: "Classic", sublabel: "Cover, controls and the lyric sheet", load: () => import("./classic.js") },
     { id: "word", label: "Word", sublabel: "Typed on an old monitor", load: () => import("./word.js") },
+    { id: "tunnel", label: "Tunnel", sublabel: "Night drive, lyrics on the ceiling", load: () => import("./tunnel.js") },
 ];
 
 export async function loadTheme(id) {

@@ -97,7 +97,7 @@ Move the mouse to show the controls; they fade out when it rests.
 | ↑ ↓ (Shift: ×10), mouse wheel | nudge the timing by 10 ms (wheel: 50 ms, Shift 10, Ctrl 250) |
 | Backspace | reset this song's timing (timing panel open) |
 | R | wrong lyrics? try another source |
-| 1–5 | themes |
+| 1–6 | themes |
 | F | full screen |
 | S | settings |
 
@@ -110,6 +110,11 @@ Move the mouse to show the controls; they fade out when it rests.
 5. **Word**: the song typed into an old word processor on a CRT monitor, typos and proofreading
    included (WebGL2). It is the heaviest theme; if it stutters, turn on *Word theme: lower
    resolution* in Settings.
+6. **Tunnel**: a dark night drive through a road tunnel, filmed from the dashboard; the lyrics hang
+   in white from the ceiling ahead, tilted towards the car, each word as it is sung (WebGL2). The
+   green signs carry only the title, the artist and messages. The song and its controls are on the
+   phone on the dashboard. The drive is a pre-rendered 64-second loop (`tools/tunnel/build_scene.py`,
+   Blender); everything else is drawn live, so a new song never changes the video.
 
 Timing fixes are saved per song by the helper and come back the next time that song plays.
 Page settings (theme, frame cap, rude-word filter, a default timing for all songs) are kept in the
@@ -184,7 +189,7 @@ Restart after changes: `systemctl --user restart lovelylyrics`.
 tests/run_all.sh          # everything below
 python3 -m unittest discover -s tests/ref   # ilovelyrics' own tests for the vendored code (bridge under dbus-run-session)
 python3 -m unittest tests/test_helper.py    # helper: security rules and a fake player end to end
-(cd tests/browser && npm install) && tests/browser/run.sh brat sheet chalk classic word
+(cd tests/browser && npm install) && tests/browser/run.sh brat sheet chalk classic word tunnel
 ```
 
 The browser checks run a pretend MPRIS player (`tests/ref/fake_player.py`) in a private D-Bus

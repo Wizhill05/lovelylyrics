@@ -1,7 +1,8 @@
 # Third-party notices
 
 The Word theme carries two pieces of third-party material over from ilovelyrics
-(`scripts/make_word_assets.py` there generated both).
+(`scripts/make_word_assets.py` there generated both). The Tunnel theme uses the Overpass and
+Montserrat fonts.
 
 ## Liberation fonts: bitmap glyphs in `js/engines/wordFont.js`
 
@@ -35,3 +36,24 @@ Further sources and their notices: http://wordlist.aspell.net/scowl-readme/
 ## Toolbar icons: `img/word-icons.png`
 
 Drawn by ilovelyrics' `scripts/make_word_assets.py` (GPL-3.0, like the rest of the port).
+
+## Overpass: `overpass/overpass-600-*.woff2`
+
+The lettering on the Tunnel theme's road signs. Overpass SemiBold, the Latin and Latin Extended
+subsets as served by Google Fonts.
+
+Copyright 2016 The Overpass Project Authors (https://github.com/RedHatOfficial/Overpass).
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1. The license is
+available with a FAQ at https://openfontlicense.org. The font may be used, bundled and
+redistributed with software, provided it is not sold by itself.
+
+## Montserrat: `montserrat/montserrat-900-*.woff2`
+
+The lyrics on the Tunnel theme's ceiling. Montserrat Black, all subsets as served by Google Fonts.
+
+Copyright 2024 The Montserrat.Git Project Authors (https://github.com/JulietaUla/Montserrat.git)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1. The license is
+available with a FAQ at https://openfontlicense.org. The font may be used, bundled and
+redistributed with software, provided it is not sold by itself.

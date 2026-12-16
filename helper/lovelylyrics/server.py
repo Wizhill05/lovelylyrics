@@ -66,6 +66,10 @@ BRIDGE_MAX_MESSAGE = 8 * 1024 * 1024
 MAX_HEAD = 8 * 1024
 MAX_PENDING = 64            # connections still sending their request head
 HEAD_TIMEOUT = 5            # whole request head, seconds
+# Windows reads these from the registry, where they can be missing or wrong.
+for _ext, _type in ((".mp4", "video/mp4"), (".woff2", "font/woff2"), (".json", "application/json"),
+                    (".png", "image/png"), (".js", "text/javascript")):
+    mimetypes.add_type(_type, _ext)
 STATIC_RESCAN_INTERVAL = 5  # seconds between rescans after a 404
 PAGE_PING_INTERVAL = 60     # seconds between WebSocket pings to a page
 ACCEPT_LOG_INTERVAL = 10    # seconds between accept-error log lines
@@ -494,8 +498,34 @@ async def read_request(reader):
     return Request(parts[0], parts[1], headers)
 
 
-STATUS_TEXT = {200: "OK", 303: "See Other", 304: "Not Modified", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
-               405: "Method Not Allowed", 426: "Upgrade Required", 503: "Service Unavailable"}
+STATUS_TEXT = {200: "OK", 206: "Partial Content", 303: "See Other", 304: "Not Modified", 400: "Bad Request", 403: "Forbidden", 404: "Not Found",
+               405: "Method Not Allowed", 416: "Range Not Satisfiable", 426: "Upgrade Required", 503: "Service Unavailable"}
+
+
+def byte_range(header, size):
+    """One `bytes=a-b` range (videos seek with these; Safari needs them): (first, last), None for
+    the whole file, or "bad" when it cannot be served."""
+    if not header:
+        return None
+    unit, _, spec = header.partition("=")
+    if unit.strip().lower() != "bytes" or "," in spec:
+        return None  # not a single byte range: send the whole file
+    first, sep, last = spec.strip().partition("-")
+    if not sep:
+        return None
+    try:
+        if first == "":
+            n = int(last)
+            if n <= 0:
+                return "bad"
+            return (max(0, size - n), size - 1) if size else "bad"
+        a = int(first)
+        b = int(last) if last else size - 1
+    except ValueError:
+        return None
+    if a < 0 or a >= size or b < a:
+        return "bad"
+    return (a, min(b, size - 1))
 
 
 def response(status, body=b"", ctype="text/plain; charset=utf-8", extra=None):
@@ -1603,8 +1633,19 @@ class Helper:
             f = self.static.get(req.path)
         if f is None:
             return response(404, b"not found\n")
+        status, span = 200, None
         try:
-            body = f.read_bytes()
+            size = f.stat().st_size
+            span = byte_range(req.header("range"), size)
+            if span == "bad":
+                return response(416, b"range not satisfiable\n", extra={"Content-Range": f"bytes */{size}"})
+            with f.open("rb") as fh:
+                if span:
+                    fh.seek(span[0])
+                    body = fh.read(span[1] - span[0] + 1)
+                    status = 206
+                else:
+                    body = fh.read()
         except OSError:
             return response(404, b"not found\n")
         ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
@@ -1612,8 +1653,10 @@ class Helper:
             ctype += "; charset=utf-8"
         if f.suffix == ".js" or f.suffix == ".mjs":
             ctype = "text/javascript; charset=utf-8"
-        extra = {"Content-Security-Policy": self.csp(lan_host), "X-Frame-Options": "DENY"}
-        return response(200, b"" if req.method == "HEAD" else body, ctype, extra)
+        extra = {"Content-Security-Policy": self.csp(lan_host), "X-Frame-Options": "DENY", "Accept-Ranges": "bytes"}
+        if span:
+            extra["Content-Range"] = f"bytes {span[0]}-{span[1]}/{size}"
+        return response(status, b"" if req.method == "HEAD" else body, ctype, extra)
 
 
 async def amain(settings):

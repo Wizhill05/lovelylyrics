@@ -3,7 +3,7 @@
 const KEY = "lovelylyrics.settings.v1";
 
 export const DEFAULTS = {
-    theme: "brat",            // brat | chalk | classic | word | sheet
+    theme: "brat",            // brat | chalk | classic | word | sheet | tunnel
     maxFps: 60,               // frame cap; 0 = every frame
     profanityFilter: "none",  // none | partial | full
     globalOffsetMs: 0,        // added to every song (per-song fixes are kept by the helper)
@@ -12,7 +12,7 @@ export const DEFAULTS = {
 };
 
 const CHOICES = {
-    theme: ["brat", "chalk", "classic", "word", "sheet"],
+    theme: ["brat", "chalk", "classic", "word", "sheet", "tunnel"],
     profanityFilter: ["none", "partial", "full"],
 };
 
