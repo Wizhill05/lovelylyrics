@@ -7,7 +7,7 @@ python3 -m unittest tests/test_helper.py tests/test_lan.py tests/test_offset_rac
     tests/test_media_windows.py tests/test_media_macos.py tests/test_windows_integration.py tests/test_installer.py
 for f in tests/js/*.test.mjs; do [ -e "$f" ] && node "$f"; done
 if [ -d tests/browser/node_modules ]; then
-    [ $# -gt 0 ] || set -- brat sheet chalk classic word
+    [ $# -gt 0 ] || set -- brat sheet chalk classic word tunnel
     tests/browser/run.sh "$@"
 else
     echo "browser checks skipped: run 'npm install' in tests/browser first"

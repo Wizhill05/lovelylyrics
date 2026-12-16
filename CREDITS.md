@@ -21,3 +21,24 @@ converted to GLSL ES 3.00 (`tools/convert_word_shaders.py` does it for the Word 
 
 Third-party material carried over with the Word theme keeps its notices: the Liberation glyphs
 (SIL Open Font License 1.1) and the SCOWL word list. See `web/vendor/NOTICES.md`.
+
+The Tunnel theme is new here. Its video, camera track and matte (`web/media/tunnel/`) are rendered
+from `tools/tunnel/build_scene.py`, which builds the tunnel and the drive in Blender from code. The
+car's interior is based on "2018 Porsche 911 Carrera 4 GTS (detail interior)"
+(<https://sketchfab.com/3d-models/2018-porsche-911-carrera-4-gts-detail-interior-8103f39eb5564a53ae0719eabc999704>)
+by Siddharth K (<https://sketchfab.com/Siddharth2013.>), licensed under CC-BY-4.0
+(<http://creativecommons.org/licenses/by/4.0/>). Changed here: badge, mirror and roof removed, night-time
+materials, lit dials (`tools/tunnel/car/`). The other cars are these models, all CC-BY-4.0 from Sketchfab, fetched
+by `tools/tunnel/cars.py` and changed (new paint, glass, tail lights, spinning wheels, a driver):
+[Mercedes E Class W212](https://sketchfab.com/3d-models/119c5e10733142b197aa53b86f6aeb04) by Peter_D,
+[Tesla 2018 Model 3](https://sketchfab.com/3d-models/5ef9b845aaf44203b6d04e2c677e444f) by Ameer Studio,
+[Honda Fit](https://sketchfab.com/3d-models/240e909a9180493ebdc1def6cbdde88f) by Francesco Coldesina,
+[Volvo 740](https://sketchfab.com/3d-models/2d44c05d36424ceb96e6da7451df782d) by Dennis Andersson,
+[2018 Mercedes Benz E63 AMG S Wagon](https://sketchfab.com/3d-models/da7dc289aeee4c8590762a1218b1bc6d) by SINNIK,
+[Chevrolet Damas](https://sketchfab.com/3d-models/70f8556e4b3840e7b975f0e000b54757) by own.guest,
+[2013 Mercedes-Benz Splinter Passenger van](https://sketchfab.com/3d-models/ae025c380da7453a8912bec06d3557bb) by nekkantisrikar2007,
+[Semi Trailer](https://sketchfab.com/3d-models/f507a422e9344e76934c5fbf06eb81d7) by NoblecatSoft and
+[TIR Silver V1](https://sketchfab.com/3d-models/f1bf3bdecafa401db606548a8be2b83e) by mateusz.swierkowski.
+The sign lettering uses the Overpass font (SIL Open Font License 1.1,
+`web/vendor/overpass/`) and the lyrics use Montserrat Black (the same licence,
+`web/vendor/montserrat/`); see `web/vendor/NOTICES.md`.

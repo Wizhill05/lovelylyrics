@@ -598,6 +598,28 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(headers.get("x-content-type-options"), "nosniff")
         self.assertTrue(headers.get("x-lovelylyrics"))
 
+    def test_static_byte_ranges(self):
+        status, headers, whole = self.helper.get("/index.html")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("accept-ranges"), "bytes")
+        n = len(whole)
+        status, headers, body = self.helper.get("/index.html", headers=[("Range", "bytes=2-5")])
+        self.assertEqual(status, 206)
+        self.assertEqual(body, whole[2:6])
+        self.assertEqual(headers.get("content-range"), f"bytes 2-5/{n}")
+        status, _, body = self.helper.get("/index.html", headers=[("Range", "bytes=3-")])
+        self.assertEqual((status, body), (206, whole[3:]))
+        status, _, body = self.helper.get("/index.html", headers=[("Range", "bytes=-4")])
+        self.assertEqual((status, body), (206, whole[-4:]))
+        status, headers, _ = self.helper.get("/index.html", headers=[("Range", f"bytes={n}-")])
+        self.assertEqual(status, 416)
+        self.assertEqual(headers.get("content-range"), f"bytes */{n}")
+        # Anything but one plain byte range gets the whole file.
+        for value in ("bytes=0-1,4-5", "items=0-1", "bytes=x-y"):
+            with self.subTest(range=value):
+                status, _, body = self.helper.get("/index.html", headers=[("Range", value)])
+                self.assertEqual((status, body), (200, whole))
+
     # 6. Oversized / unmasked / junk page messages -----------------------------------
     def test_oversized_page_message_closes_connection(self):
         client = self.helper.connect_page()
