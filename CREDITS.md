@@ -12,7 +12,7 @@ Copied unchanged from ilovelyrics (see each file's history there):
 Ported to the web from ilovelyrics' QML and JavaScript: the lyric clock (`LyricBackend.qml`), the word
 sweep (`SpicyWordLine.qml`), the lyric sheet (`FullRepresentation.qml`), the timing panel
 (`SyncPanel.qml`) and the themes (`MinimalCinemaTheme.qml`, `ChalkCinemaTheme.qml`,
-`ClassicCinemaTheme.qml`, `WordCinemaTheme.qml`).
+`WordCinemaTheme.qml`).
 
 Used nearly as they are (only the QML `.pragma`/`.import` lines became ES module imports and exports):
 `web/js/engines/chalkEngine.js`, `chalkDoodles.js`, `wordEngine.js`, `wordGrammar.js`, `wordFont.js`,
@@ -42,3 +42,10 @@ by `tools/tunnel/cars.py` and changed (new paint, glass, tail lights, spinning w
 The sign lettering uses the Overpass font (SIL Open Font License 1.1,
 `web/vendor/overpass/`) and the lyrics use Montserrat Black (the same licence,
 `web/vendor/montserrat/`); see `web/vendor/NOTICES.md`.
+
+The clips in the README (`docs/*.webp`) show short pieces of lyrics from songs released under Creative
+Commons licences, recorded from the app without sound: "Code Monkey" and "Re: Your Brains" by
+[Jonathan Coulton](https://www.jonathancoulton.com) (CC BY-NC), and "Discipline" and "Echoplex" from
+"The Slip" by [Nine Inch Nails](https://www.nin.com) (CC BY-NC-SA 3.0 US). The album covers in them belong
+to the artists. The clips `docs/tunnel.webp` and `docs/brat.webp` are shared under
+CC BY-NC-SA 3.0 US too, not the GPL.

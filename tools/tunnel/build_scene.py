@@ -5,9 +5,9 @@
 #
 #   --render            render the frames to OUT/frames/0000.png ... (resumable)
 #   --start N --end N   only these frames (default: the whole loop)
-#   --res WxH           picture size (default 1600x900; the words are drawn at screen resolution anyway)
+#   --res WxH           picture size (default 1920x1080)
 #   --scale P           resolution percentage (default 100)
-#   --samples N         Cycles samples (default 96)
+#   --samples N         Cycles samples (default 52)
 #   --matte             render the cabin matte to OUT/matte.png (what hides the signs)
 #   --export            write OUT/track.json: the camera for every frame, the road, the phone's screen
 #   --light FILE        where the lamps' light is kept (default OUT/light.npy; made when missing)
@@ -63,20 +63,35 @@ LANES = (-3.5, 0.0, 3.5)
 CAM_SIDE = 0.05
 CAM_Z = 1.2
 CAM_PITCH = math.radians(-2.0)
+# How much of the road's shaking, and of the leaning in bends and lane changes, reaches the car and the
+# driver's head in it. The head's is what moves the phone in the picture: its seek bar has to be easy to hit.
+SHAKE, SWAY = 0.65, 0.75
+HEAD_SHAKE, HEAD_SWAY = 0.20, 0.40
+LOOK, EXPOSURE = "AgX - Very High Contrast", -0.45
+SHUTTER = 0.45                  # of a frame: the motion blur
 FOCAL = 20.0                    # mm on a 36 mm wide sensor
+
+CAR_AMBIENT = 0.5               # how much of the tunnel's own glow is on the other cars
+HEADLIGHT_WATTS, OUR_BEAM_WATTS = 3000.0, 2200.0     # each lamp: the other cars', ours
 
 # Repeating features (all divide DIST).
 LIGHT_STEP = 6.0                # at this speed more than five lamps go by every second
 LIGHT_FIRST = 0.5
-LAMP_WATTS = 2800.0
-LAMP_ON = {"cars": 0.7, "cabin": 0.2}    # of it on the cars, and on the dashboard, so that flickers only a little
+LAMP_WATTS = 2300.0
+LAMP_CONE, LAMP_EDGE = 74.0, 0.75  # its beam (degrees) and how soft it ends: pools of light, dark between
+LAMP_AIM = 4.9                   # where it meets the road, from the middle
+LAMP_GLOW = 40.0                 # of the lamps themselves
+LAMP_ON = {"cars": 0.3, "cabin": 0.10}    # of it on the cars, and on the dashboard, so that flickers only a little
 LAMPS_AHEAD, LAMPS_FADE, LAMPS_BEHIND = 90.0, 40.0, 24.0
-WINDSCREEN_DUST = 0.035
+GLARE, RED_GLARE = 0.30, 1.7     # around everything bright; around the red lights, on top
+WINDSCREEN_DUST = 0.02
 DIAL_GLOW = 9.0
-CABIN_GLOW = 120.0              # the tunnel's glow on the dashboard, over what is real
+CABIN_GLOW = 130.0             # the tunnel's glow on the dashboard, over what is real
 CABIN_LIFT = 3.2                 # how much lighter than its texture the dashboard is
 DASH_STEP, DASH_LEN = 8.0, 3.0
 PANEL_STEP = 4.0
+SLAB_STEP = 3.0                 # the concrete slabs of the ceiling
+CEILING_GAIN = 3.2              # no lamp points at it: what light bounces up there, and this much more
 UPPER_FROM = 4.3                # the wall panels end here
 FAN_STEP = 120.0
 EXIT_SIGN_STEP = 90.0
@@ -490,23 +505,56 @@ def wall_material():
     rough = n.math("ADD", 0.5, n.math("MULTIPLY", grime, 0.3))
     n.link(rough, p.inputs["Roughness"])
     shade = n.math("MULTIPLY", tint, n.math("ADD", 0.62, n.math("MULTIPLY", rib, 0.42)))
-    lamp_light(n, u, n.math("ADD", v, ARC[3]), col, p, shade, only=1.2)
+    lamp_light(n, u, n.math("ADD", v, ARC[3]), col, p, shade, only=0.85)
     return n.mat
 
 
 def upper_material(ceiling=False):
+    """Bare concrete: cast slabs (SLAB_STEP), their joints and bolt holes, the grain of the boards they
+    were cast in, water stains, and the soot of the traffic. (The walls are ribbed panels.)"""
     n = Nodes("ceiling" if ceiling else "upper")
     u, v = n.uv()
     vec = n.loop_vector(u, v)
-    soot = n.noise(vec, 0.5, 6.0, 0.62)
-    col = n.mix(soot, (0.03, 0.028, 0.026), (0.008, 0.0075, 0.007))
-    p = n.principled(col, 0.8)
-    n.link(n.bump(n.noise(vec, 6.0, 8.0, 0.7), 0.25, 0.02), p.inputs["Normal"])
+    cloud = n.noise(vec, 0.45, 6.0, 0.62)
+    blotch = n.noise(vec, 1.9, 5.0, 0.65, w=2.3)
+    pores = n.noise(vec, 24.0, 3.0, 0.7)
+    boards = n.noise(n.loop_vector(u, n.math("MULTIPLY", v, 110.0)), 0.06, 2.0, 0.5, w=3.1)
+    across = n.math("SUBTRACT", v, CEIL_X) if ceiling else n.math("ADD", v, 0.0)
+    # Slabs: no two quite the same grey.
+    long, wide = SLAB_STEP, 2.9
+    nu, nv = n.math("DIVIDE", u, long), n.math("DIVIDE", n.math("ADD", across, 10 * wide), wide)
+    white = n.new("ShaderNodeTexWhiteNoise", noise_dimensions="2D")
+    cell = n.new("ShaderNodeCombineXYZ")
+    n.link(n.math("FLOOR", n.math("MODULO", n.math("ADD", nu, 10 * DIST / long), DIST / long)), cell.inputs[0])
+    n.link(n.math("FLOOR", nv), cell.inputs[1])
+    n.link(cell.outputs[0], white.inputs["Vector"])
+
+    def edge(x, size):          # metres to the nearest joint
+        f = n.math("FRACT", x)
+        return n.math("MULTIPLY", n.math("MINIMUM", f, n.math("SUBTRACT", 1.0, f)), size)
+    eu, ev = edge(nu, long), edge(nv, wide)
+    near = n.math("MINIMUM", eu, ev) if ceiling else eu
+    joint = n.math("SUBTRACT", 1.0, n.math("DIVIDE", near, 0.022, clamp=True))
+    damp = n.math("MULTIPLY", n.math("SUBTRACT", 1.0, n.math("DIVIDE", near, 0.30, clamp=True)), blotch)    # it seeps in there
+    du, dv = n.math("SUBTRACT", eu, 0.28), n.math("SUBTRACT", ev, 0.34)
+    bolt = n.math("LESS_THAN", n.math("ADD", n.math("MULTIPLY", du, du), n.math("MULTIPLY", dv, dv)), 0.0011)
+
+    dark = n.math("ADD", n.math("MULTIPLY", n.math("SUBTRACT", cloud, 0.36, clamp=True), 1.5),
+                  n.math("ADD", n.math("MULTIPLY", n.math("SUBTRACT", blotch, 0.45, clamp=True), 1.3), n.math("MULTIPLY", damp, 0.9)), clamp=True)
+    # (Bluish, to look plain grey under the orange lamps.)
+    col = n.mix(dark, (0.20, 0.27, 0.37), (0.06, 0.078, 0.10))
+    tone = n.math("ADD", n.math("MULTIPLY", white.outputs["Value"], 0.26), 0.72)
+    tone = n.math("MULTIPLY", tone, n.math("ADD", 0.92, n.math("MULTIPLY", boards, 0.16)))
+    tone = n.math("MULTIPLY", tone, n.math("ADD", 0.86, n.math("MULTIPLY", pores, 0.28)))
+    tone = n.math("MULTIPLY", tone, n.math("SUBTRACT", 1.0, n.math("MULTIPLY", joint, 0.80)))
     if ceiling:
-        arc = n.math("SUBTRACT", ARC[-1], n.math("ABSOLUTE", n.math("SUBTRACT", v, CEIL_X)))
+        tone = n.math("MULTIPLY", tone, n.math("SUBTRACT", 1.0, n.math("MULTIPLY", bolt, 0.6)))
+    if ceiling:
+        # (Not quite to the end of the kept light: past it the picture starts again, as a thin bright line.)
+        arc = n.math("SUBTRACT", ARC[-1], n.math("MAXIMUM", n.math("ABSOLUTE", across), 0.12))
     else:
         arc = n.math("ADD", v, ARC[3] + UPPER_FROM - CURB_TOP)
-    lamp_light(n, u, arc, col, p, only=4.0)
+    lamp_light(n, u, arc, col, None, tone, only=CEILING_GAIN if ceiling else 1.2)
     return n.mat
 
 
@@ -606,7 +654,7 @@ def build_lights(baking=False):
     """Returns the beams: those for the cars and the cabin, and those for the tunnel's reflections."""
     lamps = {"all": [], "cars": [], "cabin": [], "gloss": []}
     lens, housing = Builder(), Builder()
-    warm = blackbody(3000)
+    warm = blackbody(3400)
     # On the slope between wall and ceiling, facing down and in.
     for side in (-1, 1):
         x_mid = side * (WALL_X + CEIL_X) / 2
@@ -622,17 +670,17 @@ def build_lights(baking=False):
                 return bend(ss, x_mid + a * tx + b * nx, z_mid + a * tz + b * nz)
             housing.box(s, s + 1.5, -0.24, 0.24, 0.0, 0.13, frame)
             lens.box(s + 0.08, s + 1.42, -0.17, 0.17, 0.13, 0.15, frame)
-            # The lens alone glows evenly all round. A wide, soft-edged spot gives the lamp a beam:
+            # The lens alone glows evenly all round. A soft-edged spot gives the lamp a beam:
             # pools on the walls and the road that sweep over the car, so the cabin and the
             # windscreen brighten a little as each lamp goes by.
             at = frame(s + 0.75, 0.0, 0.5)
-            aim = (bend(s + 0.75, side * 2.6, 0.0) - at).to_track_quat("-Z", "Y").to_euler()
+            aim = (bend(s + 0.75, side * LAMP_AIM, 0.0) - at).to_track_quat("-Z", "Y").to_euler()
             for what in (("all",) if baking else ("cars", "cabin", "gloss")):
                 ld = bpy.data.lights.new("lamp beam", "SPOT")
                 ld.energy = LAMP_WATTS * LAMP_ON.get(what, 1.0)
                 ld.color = warm
-                ld.spot_size = math.radians(112)
-                ld.spot_blend = 1.0
+                ld.spot_size = math.radians(LAMP_CONE)
+                ld.spot_blend = LAMP_EDGE
                 ld.shadow_soft_size = 0.8      # a long fixture: soft shadows in the cabin
                 lo = bpy.data.objects.new("lamp beam " + what, ld)
                 lo.location = at
@@ -657,7 +705,7 @@ def build_lights(baking=False):
                     lo.keyframe_insert("hide_render", frame=f)
     housing.build("light housings", plain("housing", (0.05, 0.05, 0.05), 0.45, 0.6))
     lens_mat = Nodes("light lens")
-    p = lens_mat.principled(warm, 0.3, **{"Emission Color": warm, "Emission Strength": 45.0})
+    p = lens_mat.principled(warm, 0.3, **{"Emission Color": warm, "Emission Strength": LAMP_GLOW})
     lo = lens.build("light lenses", lens_mat.mat)
     if not baking:
         lo.visible_diffuse = False
@@ -666,7 +714,7 @@ def build_lights(baking=False):
 
 def build_fixtures():
     """Jet fans, kerb reflectors, emergency signs, red-and-white markers, a cable tray."""
-    dark_metal = plain("fan metal", (0.09, 0.09, 0.09), 0.35, 0.8)
+    dark_metal = plain("fan metal", (0.012, 0.012, 0.013), 0.5, 0.0)
     fans = Builder()
     for s in every(FAN_STEP, 60.0, 10):
         for x in (-4.55, 4.55):     # beside the signs the page draws, never in front of them
@@ -736,7 +784,7 @@ def build_fixtures():
 
 def make_car(name, kind, color, models, collection, abs_speed, lights=True):
     """One of the cars of cars.py ("lorry": the trailer and what pulls it). The body's colour is its
-    paint; the colour's alpha its tail lights (1: braking), and its pass index the indicators."""
+    paint; the colour's alpha its tail lights (RUNNING or BRAKING), and its pass index the indicators."""
     root = bpy.data.objects.new(name, None)
     collection.objects.link(root)
     front = 0.0
@@ -746,7 +794,7 @@ def make_car(name, kind, color, models, collection, abs_speed, lights=True):
             collection.objects.link(ob)
             ob.parent = root
             ob.location = src.location + Vector((0.0, at, 0.0))
-            ob.color = (*color, RUNNING)
+            ob.color = (*color, RUNNING * LENSES.get(kind, 1.0))
             if "radius" in src:
                 ob.rotation_euler = (0.0, 0.0, 0.0)
                 ob.keyframe_insert("rotation_euler", index=0, frame=0)
@@ -759,7 +807,7 @@ def make_car(name, kind, color, models, collection, abs_speed, lights=True):
     if lights:
         for sx in (-1, 1):
             ld = bpy.data.lights.new(name + " beam", "SPOT")
-            ld.energy = 900.0
+            ld.energy = HEADLIGHT_WATTS
             ld.color = (1.0, 0.92, 0.8)
             ld.spot_size = math.radians(55)
             ld.spot_blend = 0.6
@@ -769,6 +817,21 @@ def make_car(name, kind, color, models, collection, abs_speed, lights=True):
             lo.rotation_euler = (math.radians(84), 0, 0)   # forward, a little down
             collection.objects.link(lo)
             lo.parent = root
+    # The tail lights are too small to light anything by themselves without noise: two red lamps do it for them.
+    body = next(o for o in models["trailer" if kind == "lorry" else kind] if "size" in o)
+    for sx in (-1, 1):
+        ld = bpy.data.lights.new(name + " tail", "SPOT")
+        ld.energy = TAIL_WATTS * RUNNING
+        ld.color = (1.0, 0.022, 0.008)
+        ld.spot_size = math.radians(150)
+        ld.spot_blend = 1.0
+        ld.shadow_soft_size = 0.10
+        lo = bpy.data.objects.new(name + " tail", ld)
+        lo.location = (sx * body["spot"][0], -body["size"][1] / 2 - 0.10, body["spot"][1])
+        lo.rotation_euler = (math.radians(-55), 0, 0)  # backward, and down on the road
+        lo.visible_camera = False
+        collection.objects.link(lo)
+        lo.parent = root
     return root
 
 
@@ -789,8 +852,8 @@ def linear(ob, channel=None, how="LINEAR", on=True):
         fc.extrapolation = "LINEAR" if on else "CONSTANT"
 
 
-PALETTE = [(0.5, 0.5, 0.49), (0.012, 0.012, 0.013), (0.2, 0.21, 0.22), (0.20, 0.012, 0.012),
-           (0.015, 0.04, 0.13), (0.06, 0.06, 0.065), (0.42, 0.42, 0.40), (0.02, 0.05, 0.04), (0.30, 0.09, 0.01), (0.02, 0.05, 0.16)]
+PALETTE = [(0.014, 0.045, 0.075), (0.008, 0.008, 0.009), (0.040, 0.043, 0.050), (0.17, 0.007, 0.007),
+           (0.010, 0.030, 0.11), (0.030, 0.030, 0.034), (0.10, 0.10, 0.095), (0.012, 0.035, 0.028), (0.20, 0.055, 0.006), (0.012, 0.035, 0.12)]
 
 
 # The drive. We do 121 km/h; the lanes left of, under and right of the middle do 98, 87 and 78, so we
@@ -805,11 +868,13 @@ OVERTAKES = [
     (8.6, 1, "eclass", 0), (11.6, 1, "fit", 4), (23.4, 1, "volvo", 3), (37.9, 1, "wagon", 1), (41.5, 1, "model3", 0, 38.2, 2),
     (54.9, 1, "sprinter", 6, 52.4, 0),
     (16.8, 0, "model3", 5), (25.5, 0, "eclass", 1), (48.6, 0, "wagon", 2), (51.2, 0, "fit", 8), (61.6, 0, "volvo", 7),
-    (2.5, 2, "sprinter", 0), (7.4, 2, "damas", 6), (15.0, 2, "lorry", 9), (31.0, 2, "fit", 6), (36.1, 2, "volvo", 2),
+    (2.5, 2, "sprinter", 0), (7.4, 2, "damas", 6), (15.0, 2, "lorry", 9), (31.0, 2, "fit", 3), (36.1, 2, "volvo", 2),
     (39.5, 2, "damas", 4), (47.2, 2, "lorry", 3), (61.0, 2, "eclass", 5),
 ]
 SEEN_AHEAD, SEEN_BEHIND = 470.0, 25.0
-RUNNING = 0.34                      # a tail light that does not brake
+RUNNING, BRAKING = 0.75, 1.3         # how bright the tail lights are: always on, for the night of it
+LENSES = {"model3": 4.0}            # some have thin, dark ones: they shine this much harder to look the same
+TAIL_WATTS = 60.0                   # what each of them throws on the road, times that
 
 
 def lane_x(t):
@@ -871,7 +936,7 @@ def build_traffic():
     col = bpy.data.collections.new("traffic")
     bpy.context.scene.collection.children.link(col)
     check_traffic()
-    models = cars.garage(os.path.abspath(arg("--cars", os.path.join(HERE, "..", "..", "tests", "out", "tunnel", "cars", "garage"))), AMBIENT)
+    models = cars.garage(os.path.abspath(arg("--cars", os.path.join(HERE, "..", "..", "tests", "out", "tunnel", "cars", "garage"))), AMBIENT * CAR_AMBIENT)
     n = 0
     for k, car in enumerate(OVERTAKES):
         when, lane, kind, ci, *move = car
@@ -904,12 +969,18 @@ def build_traffic():
                     if -5 < f < FRAMES + 5:
                         part.hide_render = hide
                         part.keyframe_insert("hide_render", frame=f)
+                if part.type == "LIGHT" and part.name.startswith(ob.name + " tail") and brakes:
+                    for at, long in brakes:
+                        for f, v in ((at * FPS - 1, RUNNING), (at * FPS + 1, BRAKING), ((at + long) * FPS, BRAKING), ((at + long) * FPS + 3, RUNNING)):
+                            part.data.energy = TAIL_WATTS * v
+                            part.data.keyframe_insert("energy", frame=round(f))
+                    linear(part.data, on=False)
                 if part.type != "MESH" or ":body" not in part.name:
                     continue
                 part.keyframe_insert("color", index=3, frame=f0)
                 for at, long in brakes:
-                    for f, v in ((at * FPS - 1, RUNNING), (at * FPS + 1, 1.0), ((at + long) * FPS, 1.0), ((at + long) * FPS + 3, RUNNING)):
-                        part.color[3] = v
+                    for f, v in ((at * FPS - 1, RUNNING), (at * FPS + 1, BRAKING), ((at + long) * FPS, BRAKING), ((at + long) * FPS + 3, RUNNING)):
+                        part.color[3] = v * LENSES.get(kind, 1.0)
                         part.keyframe_insert("color", index=3, frame=round(f))
                 linear(part, "color", on=False)
                 if move:
@@ -974,11 +1045,11 @@ def drive():
     deg = math.radians(1.0)
     car = dict(
         x=x + wander,
-        z=0.0035 * rough(2, 0.8, 2.2) + 0.0012 * rough(3, 5, 12) + 0.030 * follow(knock, 1.9, 0.30),
-        pitch=deg * (0.14 * rough(4, 0.6, 1.8) + 0.035 * rough(5, 4, 11) - 1.5 * follow(knock, 2.4, 0.28)),
+        z=SHAKE * (0.0035 * rough(2, 0.8, 2.2) + 0.0012 * rough(3, 5, 12) + 0.030 * follow(knock, 1.9, 0.30)),
+        pitch=SHAKE * deg * (0.14 * rough(4, 0.6, 1.8) + 0.035 * rough(5, 4, 11) - 1.5 * follow(knock, 2.4, 0.28)),
         # It leans out of the bends and the lane changes, and rocks back.
-        roll=deg * (0.16 * rough(6, 0.4, 1.4) + 0.03 * rough(7, 4, 10)) - 0.0065 * follow(pull, 1.3, 0.35),
-        yaw=deg * (0.10 * rough(8, 0.2, 0.9) + 0.02 * rough(9, 4, 9)) - np.arctan((v + dwander) / SPEED),
+        roll=SHAKE * deg * (0.16 * rough(6, 0.4, 1.4) + 0.03 * rough(7, 4, 10)) - SWAY * 0.0065 * follow(pull, 1.3, 0.35),
+        yaw=SHAKE * deg * (0.10 * rough(8, 0.2, 0.9) + 0.02 * rough(9, 4, 9)) - np.arctan((v + dwander) / SPEED),
         # The steering wheel (positive: to the left) goes a moment ahead of the car: over into the lane
         # change, back the other way to straighten up, a little in the bends, and small corrections all
         # the time. About twice what it really takes at this speed, or nobody would see it.
@@ -989,12 +1060,12 @@ def drive():
     look = -np.arctan(np.roll(v, -ahead) / SPEED) + np.arctan(v / SPEED)
     look = 1.1 * look - 22.0 * curvature(s + 25.0)
     head = dict(
-        x=-0.0085 * follow(pull, 1.05, 0.42) + 0.007 * rough(11, 0.10, 0.6) + 0.0011 * rough(12, 3, 9),
-        y=0.006 * rough(13, 0.10, 0.5) + 0.010 * follow(knock, 1.6, 0.35),
-        z=0.004 * rough(14, 0.12, 0.7) + 0.0016 * rough(15, 3.5, 11) - 0.034 * follow(knock, 2.3, 0.26),
-        pitch=deg * (0.30 * rough(16, 0.08, 0.5) + 0.085 * rough(17, 3.5, 11) + 2.6 * follow(knock, 2.9, 0.26)),
-        roll=deg * (0.28 * rough(18, 0.10, 0.6) + 0.05 * rough(19, 3, 9)) + 0.0080 * follow(pull, 1.05, 0.42),
-        yaw=deg * (0.45 * rough(20, 0.07, 0.4) + 0.055 * rough(21, 3, 9)) + follow(look, 0.9, 0.75))
+        x=-HEAD_SWAY * 0.0085 * follow(pull, 1.05, 0.42) + HEAD_SHAKE * (0.007 * rough(11, 0.10, 0.6) + 0.0011 * rough(12, 3, 9)),
+        y=HEAD_SHAKE * (0.006 * rough(13, 0.10, 0.5) + 0.010 * follow(knock, 1.6, 0.35)),
+        z=HEAD_SHAKE * (0.004 * rough(14, 0.12, 0.7) + 0.0016 * rough(15, 3.5, 11) - 0.034 * follow(knock, 2.3, 0.26)),
+        pitch=HEAD_SHAKE * deg * (0.30 * rough(16, 0.08, 0.5) + 0.085 * rough(17, 3.5, 11) + 2.6 * follow(knock, 2.9, 0.26)),
+        roll=HEAD_SHAKE * deg * (0.28 * rough(18, 0.10, 0.6) + 0.05 * rough(19, 3, 9)) + HEAD_SWAY * 0.0080 * follow(pull, 1.05, 0.42),
+        yaw=HEAD_SHAKE * deg * (0.45 * rough(20, 0.07, 0.4) + 0.055 * rough(21, 3, 9)) + HEAD_SWAY * follow(look, 0.9, 0.75))
     DRIVE.update(car=car, head=head)
     return DRIVE
 
@@ -1026,7 +1097,7 @@ def build_camera():
     cam_data.clip_end = 3000.0
     cam_data.dof.use_dof = True
     cam_data.dof.focus_distance = 25.0
-    cam_data.dof.aperture_fstop = 9.0      # the road is far past focus either way; this keeps the dials readable
+    cam_data.dof.aperture_fstop = 16.0      # the road is far past focus either way; this keeps the dials readable
     cam_data.dof.aperture_blades = 7
     cam = bpy.data.objects.new("dashcam", cam_data)
     bpy.context.scene.collection.objects.link(cam)
@@ -1112,6 +1183,34 @@ def smoothed(ob):
     bpy.data.meshes.remove(old)
 
 
+MIRROR = (-0.03, 0.48, 1.20), (0.25, 0.69, 1.34)     # the rear-view mirror is inside this box
+ROOF = 1.265                     # everything higher is taken off; the pillars pass this height out of view
+
+
+def islands(bm):
+    """The faces of each connected piece."""
+    seen, out = set(), []
+    for f in bm.faces:
+        if f in seen:
+            continue
+        seen.add(f)
+        todo, part = [f], []
+        while todo:
+            g = todo.pop()
+            part.append(g)
+            for e in g.edges:
+                for h in e.link_faces:
+                    if h not in seen:
+                        seen.add(h)
+                        todo.append(h)
+        out.append(part)
+    return out
+
+
+def within(faces, low, high):
+    return all(a <= x <= b for f in faces for v in f.verts for a, x, b in zip(low, v.co, high))
+
+
 def load_car(body, col):
     """Brings the car in around the camera, dressed for the night. Returns its windscreen mesh."""
     before = set(bpy.data.objects)
@@ -1120,7 +1219,6 @@ def load_car(body, col):
     # The file is 1:100 and faces backwards.
     fit = (Matrix.Translation(Vector((CAM_SIDE, 0.0, CAM_Z)) - SEAT)
            @ Matrix.Rotation(math.pi, 4, "Z") @ Matrix.Scale(100.0, 4))
-    eye = Vector((CAM_SIDE, 0.0, CAM_Z))
 
     paint = plain("our paint", (0.012, 0.013, 0.016), 0.3, 0.4, **{"Coat Weight": 1.0, "Coat Roughness": 0.06})
     skip = ("tyre", "calipers", "phong8", "phong6")          # wheels: never in view
@@ -1136,50 +1234,29 @@ def load_car(body, col):
         me.transform(fit @ o.matrix_world)
         bm = bmesh.new()
         bm.from_mesh(me)
+        # The mirror and what it hangs from would sit over the signs. They are pieces of their own.
+        bmesh.ops.delete(bm, geom=[f for part in islands(bm) if within(part, *MIRROR) for f in part], context="FACES")
         if kind != "glass":
             round_off(bm, math.radians(75 if max(v.co.y for v in bm.verts) < 0.7 and len(bm.faces) < 500 else 40))
         uv = bm.loops.layers.uv.active
-
-        def islands():
-            seen, out = set(), []
-            for f in bm.faces:
-                if f in seen:
-                    continue
-                seen.add(f)
-                todo, part = [f], []
-                while todo:
-                    g = todo.pop()
-                    part.append(g)
-                    for e in g.edges:
-                        for h in e.link_faces:
-                            if h not in seen:
-                                seen.add(h)
-                                todo.append(h)
-                out.append(part)
-            return out
 
         if kind == "glass":
             # Only the windscreen stays; the rest of the glass is out of view.
             keep = set()
             bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=1e-4)
-            for part in islands():
+            for part in islands(bm):
                 vs = [v.co for f in part for v in f.verts]
-                if min(v.y for v in vs) > eye.y + 0.2 and min(v.x for v in vs) < -0.5 and max(v.x for v in vs) > 0.5:
+                if min(v.y for v in vs) > 0.2 and min(v.x for v in vs) < -0.5 and max(v.x for v in vs) > 0.5:
                     keep.update(part)
             bmesh.ops.delete(bm, geom=[f for f in bm.faces if f not in keep], context="FACES")
         else:
-            # Nothing may hang over the signs: no mirror, visors or roof edge ahead of the camera.
-            # No roof above it either (never in view), so the lamps reach the dashboard.
+            # No roof: its edge would hang over the signs, and the lamps have to reach the dashboard.
             # The badge on the steering wheel goes too.
+            bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], plane_co=(0, 0, ROOF), plane_no=(0, 0, 1), clear_outer=True)
             gone = []
             for f in bm.faces:
-                c = f.calc_center_median() - eye
-                ahead = c.y > 0.02 and c.z / c.y > 0.10 and abs(c.x) < 0.75
-                mirror = c.y > 0.2 and c.z / c.y > (-0.10 if c.y < 0.64 else -0.06) and abs(c.x) < 0.5
-                roof = c.z > 0.05 and abs(c.x) < 0.75
-                if ahead or mirror or roof:
-                    gone.append(f)
-                elif uv and abs(c.x + 0.28) < 0.06 and 0.45 < c.y < 0.55 and kind.startswith("car_porsche"):
+                c = f.calc_center_median()
+                if uv and -0.29 < c.x < -0.17 and 0.45 < c.y < 0.55 and kind.startswith("car_porsche"):
                     u = sum((l[uv].uv for l in f.loops), Vector((0.0, 0.0))) / len(f.loops)
                     if u.x > 0.92 and 0.26 < u.y < 0.36:
                         gone.append(f)
@@ -1218,7 +1295,7 @@ def load_car(body, col):
         if not me.polygons:
             continue
         # Out of sight, it only has to block the light.
-        if max(v.co.y for v in me.vertices) > eye.y:
+        if me.vertices and max(v.co.y for v in me.vertices) > 0.0:
             smoothed(ob)
         if o.name == STEERING_WHEEL:
             turn_wheel(ob, body, col)
@@ -1239,11 +1316,20 @@ def cabin_material(source):
         return bpy.data.materials["cabin"]
     n = Nodes("cabin")
     tex = image_node(n, source, "baseColor")
+    # A crest is painted on the steering wheel, under the badge that load_car takes off: there the
+    # plain black beside it is used.
+    u, v = n.uv()
+    du, dv = n.math("SUBTRACT", u, 0.6645), n.math("SUBTRACT", v, 0.669)
+    r = n.math("SQRT", n.math("ADD", n.math("MULTIPLY", du, du), n.math("MULTIPLY", dv, dv)))
+    at = n.new("ShaderNodeCombineXYZ")
+    n.link(n.math("ADD", u, n.math("MULTIPLY", n.math("LESS_THAN", r, 0.0155), n.math("SUBTRACT", 0.681, u))), at.inputs[0])
+    n.link(n.math("ADD", v, n.math("MULTIPLY", n.math("LESS_THAN", r, 0.0155), n.math("SUBTRACT", 0.669, v))), at.inputs[1])
+    n.link(at.outputs[0], tex.inputs["Vector"])
     lift = n.new("ShaderNodeVectorMath", operation="SCALE")
     lift.inputs["Scale"].default_value = CABIN_LIFT
     n.link(tex.outputs["Color"], lift.inputs[0])
     soft = n.new("ShaderNodeVectorMath", operation="MINIMUM")
-    soft.inputs[1].default_value = (0.5, 0.5, 0.5)
+    soft.inputs[1].default_value = (0.15, 0.15, 0.155)
     n.link(lift.outputs[0], soft.inputs[0])
     sep = n.new("ShaderNodeSeparateColor")
     n.link(image_node(n, source, "metallicRoughness").outputs["Color"], sep.inputs[0])
@@ -1256,11 +1342,11 @@ def cabin_material(source):
     cells = n.new("ShaderNodeTexVoronoi", feature="DISTANCE_TO_EDGE")
     cells.inputs["Scale"].default_value = 330.0
     n.link(co.outputs["Object"], cells.inputs["Vector"])
-    skin = n.math("MULTIPLY", n.math("DIVIDE", cells.outputs["Distance"], 0.16, clamp=True), 0.34)
+    skin = n.math("MULTIPLY", n.math("DIVIDE", cells.outputs["Distance"], 0.16, clamp=True), 0.16)
     wear = n.math("MULTIPLY", n.noise(co.outputs["Object"], 9.0, 4.0, 0.6), 0.5)
     grain = n.new("ShaderNodeVectorMath", operation="SCALE")
     n.link(soft.outputs[0], grain.inputs[0])
-    n.link(n.math("ADD", n.math("ADD", skin, wear), 0.52), grain.inputs["Scale"])
+    n.link(n.math("ADD", n.math("ADD", skin, wear), 0.62), grain.inputs["Scale"])
     n.link(grain.outputs[0], p.inputs["Base Color"])
     n.link(n.bump(n.noise(co.outputs["Object"], 700.0, 3.0, 0.6), 0.12, 0.001), p.inputs["Normal"])
     return n.mat
@@ -1577,7 +1663,7 @@ def build_cabin(body):
     # that has bounced around the cabin: just enough to make out the wheel and the vents.
     for name, energy, size, at, turn in (
             ("windscreen glow", CABIN_GLOW * math.pi * 1.5 * 0.7 * AMBIENT, (1.5, 0.7), (0.05, 1.05, 1.62), 25),
-            ("cabin fill", 2.4, (0.9, 0.9), (CAM_SIDE, -0.5, CAM_Z + 0.35), 60)):
+            ("cabin fill", 2.4, (0.9, 0.9), (CAM_SIDE, -0.5, 1.55), 60)):
         ld = bpy.data.lights.new(name, "AREA")
         ld.energy = energy
         ld.color = (1.0, 0.62, 0.34)
@@ -1593,7 +1679,7 @@ def build_cabin(body):
     # Our own low beams.
     for sx in (-0.65, 0.65):
         ld = bpy.data.lights.new("low beam", "SPOT")
-        ld.energy = 1400.0
+        ld.energy = OUR_BEAM_WATTS
         ld.color = (1.0, 0.93, 0.82)
         ld.spot_size = math.radians(60)
         ld.spot_blend = 0.7
@@ -1641,7 +1727,7 @@ def bake_light(file):
     setup_render(100, 64)
     sc = bpy.context.scene
     mats = [plain("road", (0.042, 0.041, 0.039), 0.7), plain("kerb", (0.17, 0.16, 0.14), 0.7), plain("kerb top", (0.17, 0.16, 0.14), 0.7),
-            plain("wall", (0.36, 0.32, 0.25), 0.62), plain("slope", (0.019, 0.018, 0.016), 0.8), plain("ceiling", (0.019, 0.018, 0.016), 0.8)]
+            plain("wall", (0.36, 0.32, 0.25), 0.62), plain("slope", (0.05, 0.05, 0.05), 0.8), plain("ceiling", (0.05, 0.05, 0.05), 0.8)]
     target = None
     for side in (-1, 1):
         for s0, s1 in ((S_MIN, 0.0), (0.0, LIGHT_STEP), (LIGHT_STEP, S_MAX)):
@@ -1699,7 +1785,7 @@ def use_light(file):
     h = px.shape[0]
     rows = px[..., :3].mean(axis=(1, 2))
     arc = (np.arange(h) + 0.5) / h * ARC[-1]
-    albedo = np.select([arc < ARC[1], arc < ARC[3], arc < ARC[3] + UPPER_FROM - CURB_TOP], [0.04, 0.17, 0.30], 0.018)
+    albedo = np.select([arc < ARC[1], arc < ARC[3], arc < ARC[3] + UPPER_FROM - CURB_TOP], [0.04, 0.17, 0.30], 0.17)
     AMBIENT = float((rows * albedo).mean())
     print("tunnel glow", round(AMBIENT, 4))
 
@@ -1712,12 +1798,12 @@ def setup_render(scale, samples):
     sc.render.fps = FPS
     sc.frame_start = 0
     sc.frame_end = FRAMES - 1
-    w, h = (int(v) for v in arg("--res", "1600x900").split("x"))
+    w, h = (int(v) for v in arg("--res", "1920x1080").split("x"))
     sc.render.resolution_x = w
     sc.render.resolution_y = h
     sc.render.resolution_percentage = scale
     sc.render.use_motion_blur = True
-    sc.render.motion_blur_shutter = 0.8
+    sc.render.motion_blur_shutter = SHUTTER
     sc.render.film_transparent = False
     cy = sc.cycles
     cy.samples = samples
@@ -1763,10 +1849,10 @@ def setup_render(scale, samples):
         raise RuntimeError("no graphics card for Cycles to render on")
     sc.view_settings.view_transform = "AgX"
     try:
-        sc.view_settings.look = "AgX - Punchy"
+        sc.view_settings.look = LOOK
     except Exception:
         pass
-    sc.view_settings.exposure = -1.05
+    sc.view_settings.exposure = EXPOSURE
     sc.render.use_persistent_data = True
     sc.render.image_settings.file_format = "PNG"
     sc.render.image_settings.color_depth = "16"
@@ -1778,42 +1864,50 @@ def setup_render(scale, samples):
 
 
 def setup_compositor():
+    """Glare: a little around everything bright, and a wide, strong one around the red lights alone."""
     sc = bpy.context.scene
     sc.use_nodes = True
+    sc.render.compositor_device = "GPU"
     nt = sc.node_tree
     nt.nodes.clear()
-    rl = nt.nodes.new("CompositorNodeRLayers")
-    comp = nt.nodes.new("CompositorNodeComposite")
-    glare = nt.nodes.new("CompositorNodeGlare")
-    ok = True
-    try:
-        glare.glare_type = "BLOOM"
-    except Exception:
-        try:
-            glare.glare_type = "FOG_GLOW"
-        except Exception:
-            ok = False
-    # 4.5 moved the settings to sockets; older versions keep them as properties.
-    def setp(sock_name, prop, value):
-        if sock_name in glare.inputs:
-            glare.inputs[sock_name].default_value = value
-        elif hasattr(glare, prop):
-            setattr(glare, prop, value)
-    setp("Threshold", "threshold", 1.2)
-    setp("Strength", "mix", 0.35 if "Strength" in glare.inputs else -0.55)
-    setp("Size", "size", 0.6 if "Size" in glare.inputs else 8)
-    if "Quality" in glare.inputs:
-        pass
-    else:
-        try:
-            glare.quality = "HIGH"
-        except Exception:
-            pass
-    if ok:
-        nt.links.new(rl.outputs["Image"], glare.inputs["Image"])
-        nt.links.new(glare.outputs["Image"], comp.inputs["Image"])
-    else:
-        nt.links.new(rl.outputs["Image"], comp.inputs["Image"])
+
+    def node(kind, **props):
+        n = nt.nodes.new(kind)
+        for k, v in props.items():
+            setattr(n, k, v)
+        return n
+
+    def glow(image, threshold, strength, size):
+        g = node("CompositorNodeGlare", glare_type="BLOOM", quality="HIGH")
+        for k, v in (("Threshold", threshold), ("Strength", strength), ("Size", size)):
+            g.inputs[k].default_value = v
+        nt.links.new(image, g.inputs["Image"])
+        return g
+
+    rl = node("CompositorNodeRLayers")
+    comp = node("CompositorNodeComposite")
+    all_ = glow(rl.outputs["Image"], 1.2, GLARE, 0.5)
+    # How much redder than anything else: the lamps and the lit walls are orange, and stay out of it.
+    sep = node("CompositorNodeSeparateColor")
+    nt.links.new(rl.outputs["Image"], sep.inputs[0])
+    most = node("CompositorNodeMath", operation="MULTIPLY")
+    nt.links.new(sep.outputs[1], most.inputs[0])
+    most.inputs[1].default_value = 6.0
+    red = node("CompositorNodeMath", operation="SUBTRACT")
+    nt.links.new(sep.outputs[0], red.inputs[0])
+    nt.links.new(most.outputs[0], red.inputs[1])
+    top = node("CompositorNodeMath", operation="MAXIMUM")
+    nt.links.new(red.outputs[0], top.inputs[0])
+    top.inputs[1].default_value = 0.0
+    only = node("CompositorNodeCombineColor")
+    nt.links.new(top.outputs[0], only.inputs[0])
+    only.inputs[1].default_value = only.inputs[2].default_value = 0.0
+    wide = glow(only.outputs[0], 0.5, 1.0, 0.75)
+    add = node("CompositorNodeMixRGB", blend_type="ADD")
+    add.inputs[0].default_value = RED_GLARE
+    nt.links.new(all_.outputs["Image"], add.inputs[1])
+    nt.links.new(wide.outputs["Glare"], add.inputs[2])
+    nt.links.new(add.outputs[0], comp.inputs["Image"])
 
 
 # ---- exports ---------------------------------------------------------------------------------------
@@ -1917,7 +2011,7 @@ def main():
     out = arg("--out", "/tmp/tunnel")
     os.makedirs(out, exist_ok=True)
     scale = arg("--scale", 100, int)
-    samples = arg("--samples", 64, int)
+    samples = arg("--samples", 52, int)
     light = arg("--light", os.path.join(out, "light.npy"))
     use_light(os.path.abspath(light))
     make_path()

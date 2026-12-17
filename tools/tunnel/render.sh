@@ -9,7 +9,7 @@
 #   tools/tunnel/render.sh encode    make tunnel.mp4 again from the kept copy (CRF=21 for a smaller one)
 #   tools/tunnel/render.sh clean     throw this render away
 #
-# The frames are big (6 MB each, 11 GB in all), so it works in pieces: render up to BATCH frames, pack
+# The frames are big (9 MB each, 17 GB in all), so it works in pieces: render up to BATCH frames, pack
 # them into a nearly lossless video, check that, delete the frames, and go on. At the end the pieces
 # become OUT/tunnel.mp4, next to the track.json and matte.png that belong to it. Copy those three to
 # web/media/tunnel/ to use them; this script does not touch the app.
@@ -21,15 +21,15 @@ self=$here/$(basename "${BASH_SOURCE[0]}")
 OUT=$(realpath -m "${OUT:-$root/tests/out/tunnel/full}")
 CARS=$(realpath -m "${CARS:-$root/tests/out/tunnel/cars/garage}")
 FRAMES=${FRAMES:-1920}          # the whole loop; fewer only to try the script out
-BATCH=${BATCH:-90}
-LIMIT_MB=${LIMIT_MB:-1000}
+BATCH=${BATCH:-100}
+LIMIT_MB=${LIMIT_MB:-1400}
 CRF=${CRF:-18}                  # of the final video
 UNIT=${UNIT:-tunnel-render}
 if [ -z "${BLENDER:-}" ]; then
     BLENDER=$root/tests/out/tunnel/bl/blender/blender
     [ -x "$BLENDER" ] || BLENDER=$(command -v blender || true)
 fi
-frame_mb=7                      # a little more than a frame takes
+frame_mb=10                     # a little more than a frame takes
 spare_mb=70                     # for the piece being packed, and the final video
 tags=setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709
 
@@ -179,7 +179,7 @@ run() {
             say "rendering frames $((next + have)) to $to"
             began=$SECONDS
             before=$have
-            # Five seconds each is normal. Much longer, and it hangs.
+            # Six seconds each is normal. Much longer, and it hangs.
             blender $((600 + (n - have) * 30)) --render --start "$next" --end "$to" ||
                 say "Blender stopped early: $(why)"
             tidy
@@ -215,7 +215,7 @@ start() {
         echo "Note: the scene has changed since this render began. It goes on with the old one; \"clean\" first to begin again with the new one."
     fi
     [ -e "$CARS/garage-$(sha256sum "$here/cars.py" | cut -c1-12).blend" ] || echo "Note: the first run downloads the cars (160 MB), so it needs the internet once."
-    grep -qs 0 /sys/class/power_supply/A*/online && echo "Warning: the laptop is on battery. Plug it in: this takes about 3 hours."
+    grep -qs 0 /sys/class/power_supply/A*/online && echo "Warning: the laptop is on battery. Plug it in: this takes about 4 hours."
     [ "$(free_mb)" -gt $((LIMIT_MB + 300 - $(used_mb))) ] || echo "Warning: only $(free_mb) MB free on this disk."
     [ "$(free -m | awk '/^Mem/{print $7}')" -gt 4500 ] || echo "Warning: less than 4.5 GB of memory is free. Close something big, or it may be stopped."
     state starting

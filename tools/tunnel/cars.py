@@ -32,7 +32,8 @@ CARS = {
                    lit=["mat_lights", "mat_lights_glass", "mat_lights_glass2"], driver=(-0.37, -0.10, 1.16)),
     "model3": dict(file="000-119/5ef9b845aaf44203b6d04e2c677e444f", sha="d6d78c9bd1bd9c7ca87a07509a2e7b6585995fcbdec054f297167ba7c15cd878",
                    front=(1, 1), length=4.69, paint=["primary"], glass=["glass.0", "glass.1"],
-                   lit=["right_rear_light", "left_rear_light", "breaklight_l", "breaklight_r", "tembus_red.0"], driver=(-0.37, 0.02, 1.14)),
+                   lit=["right_rear_light", "left_rear_light", "breaklight_l", "breaklight_r", "tembus_red.0"], driver=(-0.37, 0.02, 1.14),
+                   as_is={"wheels.6": ((0.13, 0.13, 0.14), 0.4, 0.8)}),     # (its rims were white: they shone in others' headlights)
     "fit": dict(file="000-084/240e909a9180493ebdc1def6cbdde88f", sha="83e02fda903d0bc522d613b6ad73be0bb189fc762b0b9183f997a85a57c933f9",
                 front=(1, 1), length=3.90, blue=["material"], lit=["material"], driver=(-0.35, 0.15, 1.22)),
     "volvo": dict(file="000-075/2d44c05d36424ceb96e6da7451df782d", sha="bd3a22839fd883f16abc58ce2780e1bc9988ab29730333272844648e6a5fa1af",
@@ -60,7 +61,7 @@ CARS = {
                            "Seats": ((0.03, 0.03, 0.035), 0.8, 0.0), "Tire": ((0.015, 0.015, 0.015), 0.8, 0.0),
                            "Mirror": ((0.6, 0.6, 0.6), 0.05, 1.0), "Mirror.001": ((0.6, 0.6, 0.6), 0.05, 1.0)}),
 }
-GLOW = 48.0                     # of a tail light, when braking
+GLOW = 90.0                     # of a tail light, times how hard it shines (build_scene.py)
 ROAD_DIRT = (0.045, 0.040, 0.034)
 
 
@@ -213,7 +214,7 @@ def glass_material():
 
 
 def bulbs(t, spot, red=1.0):
-    """What a tail light gives off: the object colour's alpha is how bright (1: braking). `spot` is
+    """What a tail light gives off: the object colour's alpha is how bright. `spot` is
     (x, z) of the bulb, the same on both sides; the lens round it glows less, in fine ribs."""
     at = t.xyz(t.here())
     dx = t.math("SUBTRACT", t.math("ABSOLUTE", at[0]), spot[0])
@@ -272,6 +273,11 @@ def own_material(mat, name, spec, spot):
     for l in list(t.p.inputs["Emission Color"].links) + list(t.p.inputs["Emission Strength"].links):
         t.nt.links.remove(l)
     raw = color = t.base()
+    if name == "trailer":                                   # (its white sides would outshine the whole night)
+        color = t.times(raw, (0.40, 0.42, 0.46))
+        t.put(color, t.p.inputs["Base Color"])
+    if t.p.inputs["IOR"].default_value > 3.0 and mat.name in spec.get("blue", ()):
+        t.p.inputs["IOR"].default_value = 1.5       # how some files say "mirror"
     tint = t.p.inputs["Specular Tint"]
     for l in list(tint.links):
         t.nt.links.remove(l)
@@ -282,6 +288,13 @@ def own_material(mat, name, spec, spot):
         mine = t.times(t.new("ShaderNodeObjectInfo").outputs["Color"], t.math("ADD", 0.55, t.math("MULTIPLY", b, 0.6)))
         color = t.mix(is_paint, raw, mine)
         t.put(color, t.p.inputs["Base Color"])
+        # The same lacquer as the other cars'.
+        own = t.p.inputs["Roughness"]
+        own = own.links[0].from_socket if own.is_linked else own.default_value
+        t.put(t.math("ADD", t.math("MULTIPLY", is_paint, 0.32), t.math("MULTIPLY", t.math("SUBTRACT", 1.0, is_paint), t.math("MAXIMUM", own, 0.12))), t.p.inputs["Roughness"])
+        t.put(t.math("MULTIPLY", is_paint, 0.35), t.p.inputs["Metallic"])
+        t.put(t.math("MULTIPLY", is_paint, 0.8), t.p.inputs["Coat Weight"])
+        t.p.inputs["Coat Roughness"].default_value = 0.05
     glow = t.times(color, t.ambient())
     if mat.name in spec.get("lit", ()):
         r, g, b = t.rgb(raw)[:3]
@@ -326,7 +339,8 @@ def pieces(me):
 
 
 def find_wheels(co, label, tyre=None):
-    """Round things that stand on the road: [(x from, x to, y, radius)], and each piece's wheel or -1."""
+    """Round things that stand on the road: [(x from, x to, y, radius, height of the axle)], and each piece's
+    wheel or -1."""
     n = label.max() + 1
     lo, hi = np.full((n, 3), np.inf), np.full((n, 3), -np.inf)
     np.minimum.at(lo, label, co)
@@ -343,16 +357,20 @@ def find_wheels(co, label, tyre=None):
                 w[0], w[1] = min(w[0], lo[i, 0]), max(w[1], hi[i, 0])
                 break
         else:
-            wheels.append([lo[i, 0], hi[i, 0], y, r])
+            wheels.append([lo[i, 0], hi[i, 0], y, r, (lo[i, 2] + hi[i, 2]) / 2])
     of = np.full(n, -1)
     if tyre is not None:                # the tyres are known: one at each corner
         for sx in (-1, 1):
             for sy in (-1, 1):
                 v = co[tyre & (co[:, 0] * sx > 0) & (co[:, 1] * sy > 0)]
-                wheels.append([v[:, 0].min(), v[:, 0].max(), (v[:, 1].min() + v[:, 1].max()) / 2, v[:, 2].max() / 2])
-    for k, (x0, x1, y, r) in enumerate(wheels):
+                wheels.append([v[:, 0].min(), v[:, 0].max(), (v[:, 1].min() + v[:, 1].max()) / 2,
+                               (v[:, 2].max() - v[:, 2].min()) / 2, (v[:, 2].max() + v[:, 2].min()) / 2])
+    for k, (x0, x1, y, r, z) in enumerate(wheels):
+        # The round piece may be only the tyre's side: its tread is further out, where it meets the road.
+        # (Without it, the wheel turned around a point below its axle, and wobbled.)
+        wheels[k][3] = r = max(r, z) if z < r * 1.2 else r
         far = np.zeros(n)
-        np.maximum.at(far, label, np.hypot(co[:, 1] - y, co[:, 2] - r))
+        np.maximum.at(far, label, np.hypot(co[:, 1] - y, co[:, 2] - z))
         out = 0.06
         of[(far < r * 1.02) & (lo[:, 0] > min(x0, x1) - out) & (hi[:, 0] < max(x0, x1) + out)] = k
     return wheels, of
@@ -497,11 +515,11 @@ def prepare(name, file, paint, glass):
     plan.data.foreach_set("value", of[label[v0[start]]].astype(np.int32))
     ob.name = name + ":body"
     out = [ob]
-    for w, (x0, x1, y, r) in enumerate(wheels):
+    for w, (x0, x1, y, r, z) in enumerate(wheels):
         val = np.empty(len(ob.data.polygons), np.int32)
         ob.data.attributes["wheel"].data.foreach_get("value", val)
         wob = split_off(ob, val == w)
-        mid = Vector(((x0 + x1) / 2, y, r))
+        mid = Vector(((x0 + x1) / 2, y, z))
         wob.data.transform(Matrix.Translation(-mid))
         wob.location = mid
         wob.name = f"{name}:wheel{w}"

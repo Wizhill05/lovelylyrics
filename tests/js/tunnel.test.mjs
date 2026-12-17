@@ -88,7 +88,7 @@ assert.equal(text(songGroups([line(0, 0, ["go", "(la", "la", "la)", "on"], 100)]
 // One per group, in order, leaving as the group ends: quick words close, slow ones far apart.
 {
     const gs = songGroups([line(0, 10000, ["a1", "a2", "a3", "a4", "a5", "a6"], 250), line(1, 11500, ["b1", "b2", "b3"], 1000)]);
-    const signs = songSigns(gs, []);
+    const signs = songSigns(gs);
     assert.deepEqual(signs.map((s) => s.t), gs.map((g) => Math.min(g.endNs, g.startNs + 1100 * MS)));
     assert.ok(Math.max(...gaps(signs).slice(0, 2)) < 18 && Math.min(...gaps(signs).slice(2)) > 33, gaps(signs).join());
 }
@@ -97,14 +97,14 @@ assert.equal(text(songGroups([line(0, 0, ["go", "(la", "la", "la)", "on"], 100)]
     const l = line(0, 10000, ["hold", "on"], 600);
     l.tokens[1].endNs = (10600 + 3600) * MS;
     const gs = songGroups([l, line(1, 14200, ["next"], 600)]);
-    const held = songSigns(gs, []).filter((s) => s.group === gs[1]);
+    const held = songSigns(gs).filter((s) => s.group === gs[1]);
     assert.deepEqual(held.map((s) => [s.from / MS, s.t / MS]), [[10600, 11700]]);
 }
 // Words too quick for a sign each, but the last one held: "a", "beat", not "a beat" twice.
 {
     const l = line(0, 10000, ["a", "beat"], 440);
     l.tokens[1].endNs = 11730 * MS;
-    const signs = songSigns(songGroups([l, line(1, 11730, ["next"], 600)]), []);
+    const signs = songSigns(songGroups([l, line(1, 11730, ["next"], 600)]));
     assert.deepEqual(signs.map((s) => [text(s.group), s.t / MS]), [["a", 10440], ["beat", 11540], ["next", 12730]]);
     // No room for a sign of its own: they stay together.
     l.tokens[1].startNs = l.tokens[0].endNs = 10150 * MS;
@@ -114,24 +114,21 @@ assert.equal(text(songGroups([line(0, 0, ["go", "(la", "la", "la)", "on"], 100)]
 {
     const l = line(0, 10000, ["aaah"], 600);
     l.tokens[0].endNs = 40000 * MS;
-    const signs = songSigns(songGroups([l]), []);
+    const signs = songSigns(songGroups([l]));
     assert.deepEqual(signs.map((s) => s.t / MS), [11100]);
 }
 // Repeated lyrics get their own sign each time.
-assert.equal(songSigns(songGroups([0, 1, 2].map((i) => line(i, 5000 + i * 600, ["again"], 600))), []).length, 3);
+assert.equal(songSigns(songGroups([0, 1, 2].map((i) => line(i, 5000 + i * 600, ["again"], 600)))).length, 3);
 // No signs in an instrumental break.
 {
-    const signs = songSigns(songGroups([line(0, 5000, ["verse"], 600), line(1, 25000, ["chorus"], 600)]), []);
+    const signs = songSigns(songGroups([line(0, 5000, ["verse"], 600), line(1, 25000, ["chorus"], 600)]));
     assert.ok(gaps(signs)[0] > 19 * SPEED);
 }
-// Before the first words: the title, then who sings it, the last one gone as the singing starts.
+// Nothing but lyrics: no title and no artist before the first words.
 {
-    const gs = songGroups([line(0, 8000, ["first"], 600)]);
-    const signs = songSigns(gs, ["Made Up Song", "Nobody Real"]);
-    assert.deepEqual(signs.map((s) => s.text || text(s.group)), ["Made Up Song", "Nobody Real", "Made Up Song", "Nobody Real", "first"]);
-    assert.equal(signs[3].t, 8000 * MS);
-    assert.equal(songSigns(songGroups([line(0, 300, ["first"], 600)]), ["Made Up Song"]).length, 1);
-    assert.deepEqual(songSigns([], ["Made Up Song"]), []);
+    const signs = songSigns(songGroups([line(0, 8000, ["first"], 600)]));
+    assert.deepEqual(signs.map((s) => text(s.group)), ["first"]);
+    assert.deepEqual(songSigns([]), []);
 }
 // Very fast passages and lines sung over each other: never closer than 9 m, no word lost or doubled,
 // no sign with words of two lines.
@@ -150,7 +147,7 @@ assert.equal(songSigns(songGroups([0, 1, 2].map((i) => line(i, 5000 + i * 600, [
         const gs = songGroups(lines);
         assert.deepEqual(gs.flatMap((g) => g.words.map((w) => w.text)).sort(), lines.flatMap((l) => l.tokens.map((k) => k.text)).sort());
         for (const g of gs) assert.ok(g.words.every((w) => w.text.startsWith(`w${g.line}x`)));
-        const signs = songSigns(gs, ["Title"]);
+        const signs = songSigns(gs);
         assert.ok(Math.min(...gaps(signs)) >= 9 - 1e-6, `round ${round}: ${Math.min(...gaps(signs))}`);
         // Signs pushed back to keep their distance are never far behind their words.
         for (const s of signs) if (s.group) assert.ok(s.t - s.group.endNs < 1200 * MS, `round ${round}: ${(s.t - s.group.endNs) / MS} ms late`);
@@ -171,7 +168,7 @@ const drive = (road, from, to, song, playing = true, each = () => {}) => {
 const words60 = songGroups(Array.from({ length: 60 }, (_, i) => line(i, 4000 + i * 2400, ["some", "words", "for", "you"], 600)));
 const newRoad = (v = 0) => {
     const road = new SignRoad(SPEED, () => lead);
-    road.show(songSigns(words60, ["Title", "Artist"]), "", v);
+    road.show(songSigns(words60), "", v);
     return road;
 };
 {
@@ -257,7 +254,7 @@ const newRoad = (v = 0) => {
     drive(road, 10, 11, (v) => v + 60 * SEC);
     const car = 11 * SPEED;
     for (const s of road.up) near((s.group.endNs - 71 * SEC) / SEC * SPEED + lead, s.at - car, 45, "the new place");
-    road.show(songSigns(songGroups([line(0, 11000, ["zebra"], 600)]), []), "", 11 * SEC);
+    road.show(songSigns(songGroups([line(0, 11000, ["zebra"], 600)])), "", 11 * SEC);
     drive(road, 11, 11.8, (v) => v - SEC);
     assert.deepEqual(road.up.map((s) => text(s.group)), ["zebra"]);
     // No lyrics: the message, again and again along the road, playing or not.

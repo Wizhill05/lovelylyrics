@@ -242,49 +242,6 @@ try {
             const now = await page.evaluate(() => window.lovelylyrics.backend.activeLineIndex);
             check("sheet: clicking a line seeks there", Math.abs(now - target) <= 1, `clicked ${target}, now ${now}`);
         }
-        if (t === "classic") {
-            control({ set: { art: `file://${outDir}/music/cover.png` } });
-            await waitFor(page, () => document.querySelector(".sheet-cover")?.complete && document.querySelector(".sheet-cover").naturalWidth > 0);
-            await sleep(800);
-            await page.screenshot({ path: `${outDir}/classic.png` });
-            const c = await page.evaluate(() => {
-                const b = window.lovelylyrics.backend;
-                const row = document.querySelector(".wl-row .wl-active")?.closest(".wl-row");
-                const orb = document.querySelector(".classic-orb canvas");
-                return {
-                    idx: row ? Number(row.dataset.index) : -9, want: b.activeLineIndex,
-                    shellHidden: getComputedStyle(document.querySelector(".transport")).display === "none",
-                    pill: document.querySelector(".classic-pill")?.textContent,
-                    orbDrawn: orb ? orb.getContext("2d").getImageData(orb.width / 2, orb.height / 2, 1, 1).data[3] > 0 : false,
-                    angle: document.querySelector(".classic-orb").style.transform,
-                };
-            });
-            check("classic: the sung line is the active one", c.idx === c.want, `${c.idx} vs ${c.want}`);
-            check("classic: the shell's controls give way to the theme's own", c.shellHidden);
-            check("classic: the status pill says word sync", /WORD/.test(c.pill || ""), c.pill);
-            check("classic: the cover glow is drawn", c.orbDrawn);
-            await sleep(500);
-            const angle2 = await page.$eval(".classic-orb", (e) => e.style.transform);
-            check("classic: the glow turns while the song plays", angle2 !== c.angle, `${c.angle} -> ${angle2}`);
-            await page.click(".classic-play");
-            await waitFor(page, () => !window.lovelylyrics.backend.isPlaying);
-            await sleep(400);
-            const a1 = await page.$eval(".classic-orb", (e) => e.style.transform);
-            await sleep(600);
-            const a2 = await page.$eval(".classic-orb", (e) => e.style.transform);
-            check("classic: its play button pauses, and the glow stops", a1 === a2 && !(await page.evaluate(() => window.lovelylyrics.backend.isPlaying)), `${a1} vs ${a2}`);
-            await page.click(".classic-play");
-            await waitFor(page, () => window.lovelylyrics.backend.isPlaying);
-            const box = await page.$eval(".classic-seek", (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
-            await page.mouse.click(box.x + box.w * 0.5, box.y + box.h / 2);
-            const ok2 = await waitFor(page, () => Math.abs(window.lovelylyrics.backend.audioPosNs / 1e9 - 100) < 3, 4000);
-            check("classic: clicking the seek bar seeks", ok2, `${(await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / 1e9)).toFixed(1)} s`);
-            await page.setViewport({ width: 600, height: 800 });
-            await sleep(300);
-            check("classic: narrow screens get the shell's controls back", await page.$eval(".transport", (e) => getComputedStyle(e).display !== "none"));
-            await page.screenshot({ path: `${outDir}/classic-narrow.png` });
-            await page.setViewport({ width: 1280, height: 800 });
-        }
         if (t === "word" && (await page.evaluate(() => window.lovelylyrics.theme.constructor.id)) !== "word") {
             console.log("word did not load:", consoleErrors.join(" | "));
         }
@@ -497,6 +454,19 @@ try {
                 }, 5000);
                 const went = await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / window.lovelylyrics.backend.lengthNs);
                 check("tunnel: tapping the phone's seek bar seeks", sought, `${JSON.stringify(half)} went to ${went.toFixed(3)}`);
+                // The bar can be held and dragged, also when the pointer slips off it on the way.
+                const from = await onPhone("seek", 0.5), to = await onPhone("seek", 0.25);
+                await page.mouse.move(from[0], from[1]);
+                await page.mouse.down();
+                await page.mouse.move((from[0] + to[0]) / 2, from[1] - 60, { steps: 4 });
+                await page.mouse.move(to[0], to[1], { steps: 4 });
+                await page.mouse.up();
+                const dragged = await waitFor(page, () => {
+                    const b = window.lovelylyrics.backend;
+                    return Math.abs(b.audioPosNs / b.lengthNs - 0.25) < 0.04;
+                }, 5000);
+                const end = await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / window.lovelylyrics.backend.lengthNs);
+                check("tunnel: the phone's seek bar can be dragged", dragged, `went to ${end.toFixed(3)}`);
                 await page.mouse.move(5, 5);
             }
             // A new song changes the words, not the drive.

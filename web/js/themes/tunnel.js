@@ -1,5 +1,5 @@
 // "Tunnel": a night drive through a road tunnel, with the lyrics projected in white on its ceiling.
-// The green signs overhead carry only the title, the artist and messages. The drive is a pre-rendered loop (tools/tunnel/build_scene.py, Blender Cycles) with no
+// The green signs overhead carry only messages ("fetching lyrics"). The drive is a pre-rendered loop (tools/tunnel/build_scene.py, Blender Cycles) with no
 // signs in it. Signs and lyrics are drawn here, in 3D, at places the song decides, so changing songs never
 // touches the video.
 //
@@ -43,7 +43,6 @@ const TAIL_NS = 400 * MS;           // before a pause the last sign stays this m
 const PAUSE_NS = 900 * MS;          // shorter silences are no pause: the sign stays until the next words
 const OVERLAP_NS = 300 * MS;        // an end this little after the next line's start is just sloppy
 const GUESSED_END_NS = 3500 * MS;   // what backend.js gives a last word without an end of its own
-const INTRO_NS = 2000 * MS;         // title and artist signs before the first words
 const STATUS_SPACING = 72;          // metres between signs that only say what is going on
 const STATUS_WAIT_NS = 700 * MS;    // ... and they do not come up for anything shorter
 const RESET_NS = 400 * MS;          // a clock jump this big (seek, resume) puts up new signs
@@ -62,10 +61,7 @@ const CEILING_NEAR = 64, CEILING_FAR = 76;      // metres: they come up no furth
 const CEILING_LIGHT = [0.56, 0.555, 0.53];       // linear, added to what the ceiling has
 const WORD_IN_NS = 130 * MS;            // a word comes up this fast
 
-// ---- the darkness laid over the drive
-const DARKEN = 0.58;                    // what is left of the video's light; 1 = as rendered
-const DARKEN_LAMPS = 0.82;              // ... and of the brightest lights, so the lamps still shine
-const SIGN_LIGHT = 0.42;                // the signs are drawn, not filmed: the same for them, linear
+const SIGN_LIGHT = 0.42;                // the signs are drawn, not filmed: this makes them as dark as the drive, linear
 
 // ---- how the signs look
 const SAMPLES = 24;                     // motion blur steps across the shutter, for the nearest
@@ -220,10 +216,9 @@ export function songGroups(lines, speed = SPEED) {
     return groups;
 }
 
-// The signs of a song, in the order they pass: [{t, from, group} or {t, text}], where t is the song
-// time at which the sign leaves the picture and `from` when its first word is sung. One per group.
-// `intro` is what to show before the first words.
-export function songSigns(groups, intro = [], speed = SPEED) {
+// The places of a song's lyrics, in the order they pass: [{t, from, group}], where t is the song time at
+// which they leave the picture and `from` when the first word is sung. One per group.
+export function songSigns(groups, speed = SPEED) {
     if (!groups.length) return [];
     const least = MIN_SPACING / speed * SEC;
     const out = groups.map((g) => {
@@ -232,13 +227,7 @@ export function songSigns(groups, intro = [], speed = SPEED) {
         return { t: Math.min(g.endNs, Math.max(g.startNs + HOLD_NS, last + HOLD_NS / 2)), from: g.startNs, group: g };
     }).sort((a, b) => a.t - b.t);
     for (let i = 1; i < out.length; i++) out[i].t = Math.max(out[i].t, out[i - 1].t + least);
-    const texts = intro.filter(Boolean);
-    const first = Math.min(groups[0].startNs, Math.min(...out.map((s) => s.t)) - least);
-    if (texts.length && first > 0.9 * SEC) {
-        const n = first < 2.2 * SEC ? 1 : Math.max(2, Math.round(first / INTRO_NS));
-        for (let k = 0; k < n; k++) out.push({ t: first * (k + 1) / n, text: texts[k % texts.length] });
-    }
-    return out.sort((a, b) => a.t - b.t);
+    return out;
 }
 
 // First index whose value is after t, in a sorted list.
@@ -625,12 +614,6 @@ const FULL_VS = `#version 300 es
 in vec2 pos;
 void main() { gl_Position = vec4(pos, 0.0, 1.0); }`;
 
-// The darkness over the drive, like an adjustment layer: everything goes down, the lamps least.
-const DIM = `
-vec3 dim(vec3 c) {
-    return c * mix(${DARKEN.toFixed(3)}, ${DARKEN_LAMPS.toFixed(3)}, smoothstep(0.55, 1.0, max(c.r, max(c.g, c.b))));
-}`;
-
 // One sign, its blur done, over those behind it.
 const OVER_FS = `#version 300 es
 precision highp float;
@@ -653,13 +636,12 @@ uniform vec2 res;
 uniform float hasMatte;
 uniform mat3 cabinMap;    // picture -> the picture matte.png was made for: the head has moved since
 out vec4 color;
-${DIM}
 void main() {
     vec2 uv = gl_FragCoord.xy / res;
     vec3 v = textureLod(video, uv, 2.0).rgb;
     vec3 q = cabinMap * vec3(uv, 1.0);
     vec4 s = textureLod(signs, uv, 2.0) * (hasMatte > 0.5 ? 1.0 - textureLod(matte, q.xy / q.z, 0.0).a : 1.0);
-    vec3 c = pow(dim(v), vec3(2.2)) * (1.0 - min(s.a, 1.0)) + s.rgb;
+    vec3 c = pow(v, vec3(2.2)) * (1.0 - min(s.a, 1.0)) + s.rgb;
     float lamp = smoothstep(0.45, 0.95, min(v.r, v.g)) * (1.0 - min(s.a, 1.0));
     color = vec4(pow(c, vec3(1.0 / 2.2)), lamp);
 }`;
@@ -683,7 +665,6 @@ uniform mat3 cabinMap;     // picture -> the picture matte.png was made for
 uniform float hasPhone;
 uniform float pictureAspect;
 out vec4 outColor;
-${DIM}
 
 const float K = 0.045;     // barrel (BARREL in the script)
 const float CA = 0.0035;   // colour fringe (FRINGE)
@@ -736,7 +717,6 @@ void main() {
     c.x *= aspect;
     vec2 uvR = toVideo(c, K + CA), uvG = toVideo(c, K), uvB = toVideo(c, K - CA);
     vec3 vid = vec3(texture(video, uvR).r, texture(video, uvG).g, texture(video, uvB).b);
-    vid = dim(vid);
     // Beyond the picture's top and bottom (tall screens): fade to black.
     float inside = smoothstep(-0.04, 0.0, uvG.y) * smoothstep(1.04, 1.0, uvG.y);
 
@@ -809,7 +789,7 @@ void main() {
     }
     // Laminated glass at a slant: each lamp leaves a faint second image just above itself.
     vec2 below = uvG - vec2(0.0, 0.006);
-    vec3 lamp = max(dim(textureLod(video, below, 1.0).rgb) - 0.45, 0.0) * (1.0 - min(textureLod(signs, below, 1.0).a, 1.0));
+    vec3 lamp = max(textureLod(video, below, 1.0).rgb - 0.45, 0.0) * (1.0 - min(textureLod(signs, below, 1.0).a, 1.0));
     vid += lamp * 0.14 * onGlass;
     vid *= inside;
 
@@ -817,7 +797,7 @@ void main() {
     vid *= mix(1.0, 0.6, smoothstep(0.32, 0.85, r));
     float n = hash(gl_FragCoord.xy + seed) + hash(gl_FragCoord.xy * 1.37 + seed * 1.91) - 1.0;
     float l = dot(vid, vec3(0.333));
-    vid += n * 0.03 * (0.25 + sqrt(max(l, 0.0)));
+    vid += n * 0.009 * (0.25 + sqrt(max(l, 0.0)));
     outColor = vec4(clamp(vid, 0.0, 1.0), 1.0);
 }`;
 
@@ -888,9 +868,21 @@ export default class TunnelTheme {
         this.hover = "";
         this.pointer = null;          // where it is: the phone moves under it, too
         this.pressed = null;          // what was under it when it went down
-        this.onMove = (e) => { this.pointer = { clientX: e.clientX, clientY: e.clientY }; this.followPointer(); };
+        this.onMove = (e) => {
+            this.pointer = { clientX: e.clientX, clientY: e.clientY };
+            // Once the seek bar is held, it follows the pointer wherever that goes.
+            if (this.pressed?.id === "seek") this.pressed.along = this.phoneAt(e, "seek")?.along ?? this.pressed.along;
+            this.followPointer();
+        };
         this.onLeave = () => { this.pointer = null; this.followPointer(); };
-        this.onDown = (e) => { this.pressed = this.phoneAt(e); };
+        this.onDown = (e) => {
+            this.pressed = this.phoneAt(e);
+            if (this.pressed?.id === "seek") {
+                try { this.canvas.setPointerCapture(e.pointerId); } catch (err) { /* the click alone will do */ }
+            }
+        };
+        this.onCancel = () => { this.pressed = null; };
+        this.onUp = () => { setTimeout(this.onCancel, 0); };        // (after the click)
         this.onClick = (e) => {
             const b = this.b;
             const at = this.pressed || this.phoneAt(e);
@@ -906,6 +898,8 @@ export default class TunnelTheme {
         this.canvas.addEventListener("pointermove", this.onMove);
         this.canvas.addEventListener("pointerleave", this.onLeave);
         this.canvas.addEventListener("pointerdown", this.onDown);
+        this.canvas.addEventListener("pointercancel", this.onCancel);
+        this.canvas.addEventListener("pointerup", this.onUp);
         this.canvas.addEventListener("click", this.onClick);
 
         this.track = null;
@@ -1105,6 +1099,8 @@ export default class TunnelTheme {
         this.canvas.removeEventListener("pointermove", this.onMove);
         this.canvas.removeEventListener("pointerleave", this.onLeave);
         this.canvas.removeEventListener("pointerdown", this.onDown);
+        this.canvas.removeEventListener("pointercancel", this.onCancel);
+        this.canvas.removeEventListener("pointerup", this.onUp);
         this.canvas.removeEventListener("click", this.onClick);
         this.unwatchFrames();
         for (const v of [this.video, this.spare]) {
@@ -1129,13 +1125,11 @@ export default class TunnelTheme {
             this.groups = songGroups(b.lines, this.track?.speed);
             this.songKey = "";
         }
-        // Before the first words: the song's name, then who sings it.
-        const intro = [b.title, b.artistsDisplay || b.artist].map((s) => String(s || "").trim());
-        const key = [this.groups.length, ...intro].join("\u0000") || "-";
+        const key = [this.groups.length, b.title, b.artistsDisplay || b.artist].join("\u0000");
         if (key !== this.songKey && this.road) {
             this.songKey = key;
             this.status = "";
-            this.road.show(songSigns(this.groups, intro, this.track.speed), "", this.videoNs);
+            this.road.show(songSigns(this.groups, this.track.speed), "", this.videoNs);
         }
         if (!this.gl) this.plainText();
     }
@@ -1679,7 +1673,8 @@ export default class TunnelTheme {
         // The song on the left and its buttons on the right, in one row; the seek bar below.
         const rowY = 168, buttonsX = x1 - 218, buttonW = 100, buttonH = 256;    // (big: the phone shakes)
         const textW = buttonsX - buttonW / 2 - x0;
-        const played = b.lengthNs > 0 ? Math.min(1, Math.max(0, b.audioPosNs / b.lengthNs)) : 0;
+        const held = this.pressed?.id === "seek" ? this.pressed.along : null;
+        const played = held ?? (b.lengthNs > 0 ? Math.min(1, Math.max(0, b.audioPosNs / b.lengthNs)) : 0);
         const x = Math.round(x0 + (x1 - x0) * played);
         const artist = b.hasTrack ? b.artistsDisplay || b.artist || "" : "";
         const key = [title, artist, x, b.isPlaying, this.hover, b.hasTrack].join("\u0000");
@@ -1707,7 +1702,7 @@ export default class TunnelTheme {
             g.roundRect(x0, barY - r, Math.max(2 * r, to - x0), 2 * r, r);
             g.fill();
         };
-        const grown = this.hover === "seek";
+        const grown = this.hover === "seek" || held !== null;
         bar(x1, grown ? 6 : 4, "#3a3a3a");
         if (b.lengthNs > 0) {
             bar(x, grown ? 6 : 4, "#fff");
@@ -1715,7 +1710,7 @@ export default class TunnelTheme {
             g.arc(x, barY, grown ? 17 : 12, 0, 2 * Math.PI);
             g.fill();
         }
-        const hits = [{ id: "seek", x: x0 - 16, y: barY - 36, w: x1 - x0 + 32, h: 80, from: x0, to: x1 }];
+        const hits = [{ id: "seek", x: x0 - 40, y: barY - 42, w: x1 - x0 + 80, h: 140, from: x0, to: x1 }];
 
         const icon = (id, cx, draw) => {
             g.fillStyle = !b.hasTrack ? "#555" : this.hover === id ? "#fff" : "#d2d2d2";
@@ -1746,7 +1741,7 @@ export default class TunnelTheme {
     }
 
     followPointer() {
-        const h = this.pointer ? this.phoneTarget(this.pointer) : "";
+        const h = this.pressed?.id === "seek" ? "seek" : this.pointer ? this.phoneTarget(this.pointer) : "";
         if (h === this.hover) return;
         this.hover = h;
         this.canvas.style.cursor = h ? "pointer" : "";
@@ -1755,7 +1750,8 @@ export default class TunnelTheme {
     // What on the phone is under the pointer: the same lens and framing as the shader, backwards.
     phoneTarget(e) { return this.phoneAt(e)?.id || ""; }
 
-    phoneAt(e) {
+    // `held` is what is being dragged: that one, wherever the pointer is.
+    phoneAt(e, held = "") {
         const M = this.phoneMap;
         if (!this.cover || !M) return null;
         const r = this.canvas.getBoundingClientRect();
@@ -1769,7 +1765,7 @@ export default class TunnelTheme {
         const x = (M[0] * u + M[1] * v + M[2]) / w * PHONE_W;
         const y = (1 - (M[3] * u + M[4] * v + M[5]) / w) * PHONE_H;
         for (const h of this.phoneHits) {
-            if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) {
+            if (h.id === held || (!held && x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h)) {
                 return { id: h.id, along: h.to ? Math.min(1, Math.max(0, (x - h.from) / (h.to - h.from))) : 0 };
             }
         }

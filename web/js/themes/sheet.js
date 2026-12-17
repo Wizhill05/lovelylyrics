@@ -59,7 +59,6 @@ export default class SheetTheme {
         main.append(this.scroller, this.status, this.resume);
         root.append(this.bg, side, main);
 
-        this.lineOpts = {};        // WordLine options (Classic sets its own glow)
         this.lines = null;
         this.rows = [];
         this.active = -2;
@@ -108,7 +107,7 @@ export default class SheetTheme {
     build() {
         this.list.replaceChildren();
         this.rows = this.b.lines.map((line, i) => {
-            const wl = new WordLine(line, this.lineOpts);
+            const wl = new WordLine(line);
             const row = el("div", "wl-row");
             row.dataset.index = String(i);
             if (!line.text) row.classList.add("wl-gap");

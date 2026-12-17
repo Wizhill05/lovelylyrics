@@ -731,7 +731,7 @@ function Invoke-LylInstallerMain {
             else {
                 $downloadUrl = "$($script:LylRepoUrl)/releases/latest/download/lovelylyrics.zip"
             }
-            Write-Host "Downloading lovelylyrics..."
+            Write-Host "Downloading lovelylyrics (about 60 MB, this can take a minute)..."
             $archivePath = Join-Path $tempRoot "lovelylyrics.zip"
             $okDownload = Lyl-DownloadFile -Url $downloadUrl -OutFile $archivePath -FailMessage "I could not download lovelylyrics. Check your internet connection, then run the install command again."
             if (-not $okDownload) {
