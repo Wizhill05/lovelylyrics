@@ -42,7 +42,7 @@ export class SettingsPanel {
         const keys = el("p", "hint");
         keys.append("Keys: ");
         const list = [["Space", "play/pause"], ["← →", "seek 5 s"], ["N P", "next/previous"], ["O", "timing"],
-            ["T", "tap sync"], ["↑ ↓", "nudge timing"], ["R", "other lyrics"], ["F", "full screen"], ["1–6", "themes"], ["S", "settings"]];
+            ["T", "tap sync"], ["↑ ↓", "nudge timing"], ["R", "other lyrics"], ["F", "full screen"], ["1–5", "themes"], ["S", "settings"]];
         list.forEach(([k, t], i) => keys.append(el("kbd", "", k), " " + t + (i + 1 < list.length ? ", " : ".")));
         root.append(keys);
 

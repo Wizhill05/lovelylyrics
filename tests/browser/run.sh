@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the headless browser checks: private D-Bus session, fake player, helper, Chrome.
-#   tests/browser/run.sh [themes...]        e.g.  tests/browser/run.sh brat chalk classic word
+#   tests/browser/run.sh [themes...]        e.g.  tests/browser/run.sh brat chalk word
 # Needs: gcc + libsystemd headers, python3-dbus + python3-gi, node, Google Chrome or Chromium
 # (CHROME=/path/to/chrome), and `npm install` once in tests/browser.
 set -euo pipefail
