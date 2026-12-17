@@ -297,7 +297,11 @@ truncate_log_if_big() {
 
 download_file() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --retry 2 -o "$2" "$1"
+        if [ "${3:-}" = "progress" ] && [ -t 2 ]; then
+            curl -fL --progress-bar --retry 2 -o "$2" "$1"
+        else
+            curl -fsSL --retry 2 -o "$2" "$1"
+        fi
     elif command -v wget >/dev/null 2>&1; then
         wget -q -O "$2" "$1"
     else
@@ -734,9 +738,9 @@ else
     else
         _url="$REPO_URL/releases/latest/download/lovelylyrics.tar.gz"
     fi
-    echo "Downloading lovelylyrics..."
+    echo "Downloading lovelylyrics (about 60 MB)..."
     mkdir -p "$TMP/dl"
-    download_file "$_url" "$TMP/dl/lovelylyrics.tar.gz" \
+    download_file "$_url" "$TMP/dl/lovelylyrics.tar.gz" progress \
         || die "I couldn't download lovelylyrics from $_url. Check your internet connection, then run the install command again."
     mkdir -p "$TMP/dl/extract"
     tar -xzf "$TMP/dl/lovelylyrics.tar.gz" -C "$TMP/dl/extract" \
