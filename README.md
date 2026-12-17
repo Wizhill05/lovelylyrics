@@ -111,8 +111,8 @@ Move the mouse to show the controls; they fade out when it rests.
    included (WebGL2). It is the heaviest theme; if it stutters, turn on *Word theme: lower
    resolution* in Settings.
 6. **Tunnel**: a dark night drive through a road tunnel, filmed from the dashboard; the lyrics hang
-   in white from the ceiling ahead, tilted towards the car, each word as it is sung (WebGL2). The
-   green signs carry only the title, the artist and messages. The song and its controls are on the
+   in white from the ceiling ahead, tilted towards the car, each word as it is sung (WebGL2). Green
+   signs come up only for messages, such as "fetching lyrics". The song and its controls are on the
    phone on the dashboard. The drive is a pre-rendered 64-second loop (`tools/tunnel/build_scene.py`,
    Blender); everything else is drawn live, so a new song never changes the video.
 

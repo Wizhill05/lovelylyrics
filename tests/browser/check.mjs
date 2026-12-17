@@ -497,6 +497,19 @@ try {
                 }, 5000);
                 const went = await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / window.lovelylyrics.backend.lengthNs);
                 check("tunnel: tapping the phone's seek bar seeks", sought, `${JSON.stringify(half)} went to ${went.toFixed(3)}`);
+                // The bar can be held and dragged, also when the pointer slips off it on the way.
+                const from = await onPhone("seek", 0.5), to = await onPhone("seek", 0.25);
+                await page.mouse.move(from[0], from[1]);
+                await page.mouse.down();
+                await page.mouse.move((from[0] + to[0]) / 2, from[1] - 60, { steps: 4 });
+                await page.mouse.move(to[0], to[1], { steps: 4 });
+                await page.mouse.up();
+                const dragged = await waitFor(page, () => {
+                    const b = window.lovelylyrics.backend;
+                    return Math.abs(b.audioPosNs / b.lengthNs - 0.25) < 0.04;
+                }, 5000);
+                const end = await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / window.lovelylyrics.backend.lengthNs);
+                check("tunnel: the phone's seek bar can be dragged", dragged, `went to ${end.toFixed(3)}`);
                 await page.mouse.move(5, 5);
             }
             // A new song changes the words, not the drive.

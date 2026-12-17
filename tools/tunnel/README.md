@@ -14,7 +14,7 @@ The output goes to `web/media/tunnel/`:
 
 | File | What |
 | --- | --- |
-| `tunnel.mp4` | the 64 s loop, 1600x900, 30 fps, H.264 |
+| `tunnel.mp4` | the 64 s loop, 1920x1080, 30 fps, H.264 |
 | `track.json` | the camera for every frame, the road's centre line, the tunnel's section; the driver's head in the car for every frame, and the phone's corners |
 | `matte.png` | where the cabin (dashboard, pillars) hides the road, as alpha |
 
@@ -32,12 +32,12 @@ tools/tunnel/render.sh status     # how far it is, and when it will be done
 tools/tunnel/render.sh stop
 ```
 
-On an RTX 4060 laptop a frame takes about 5 s, so the loop's 1920 frames take about 3 hours. It needs
+On an RTX 4060 laptop a frame takes about 6 s, so the loop's 1920 frames take about 3 and a half hours. It needs
 about 3.5 GB of memory and no internet (only the very first run downloads the cars). Two renders at
 once are no faster.
 
-The frames would fill 11 GB, so the script renders 90 at a time, packs them into a nearly lossless
-video, checks it, and deletes the frames: all its files together stay under 1 GB (`LIMIT_MB`). It can
+The frames would fill 17 GB, so the script renders 100 at a time, packs them into a nearly lossless
+video, checks it, and deletes the frames: all its files together stay under 1.4 GB (`LIMIT_MB`). It can
 be stopped, crash, or lose power at any moment, and goes on from the last whole frame. It keeps the
 laptop awake, works on a copy of the scene so you can edit this one meanwhile, and gives up, with
 the reason in `status`, if it gets no further after six tries.
@@ -66,6 +66,11 @@ anew in every frame left noise that the denoiser smeared. The walls, kerbs and c
 but that light, so they are free of noise after a few samples, and adaptive sampling spends the rest on
 the road, the cars and the cabin, which are still lit live. Delete `light.npy` after changing the lamps or the tunnel's shape.
 
+How dark it is, and the contrast, are in the render; the page lays nothing over it. The constants at the top
+of `build_scene.py` decide it: the lamps (`LAMP_*`), the view (`LOOK`, `EXPOSURE`), and the glare (`GLARE`, and
+`RED_GLARE` for the red lights alone). How hard the tail lights shine is `RUNNING` and `BRAKING`; two red
+lamps behind every car (`TAIL_WATTS`) throw their light on the road.
+
 ## Why it loops
 
 We drive 2160 m per loop at a steady speed, and the road's bends repeat every 2160 m, so after 64 s
@@ -77,6 +82,7 @@ the road are noise read on a circle. `check_traffic` stops the render if two car
 The camera is the driver's head, not a part of the car (`drive`): the car leans and knocks over bumps
 on its springs, and the head sways against it, nods, and looks where the car is about to go. The
 steering wheel turns into the lane changes and back, about twice as far as it really would (`STEER`),
-so that you notice. All of it is made once for every frame of the loop, so it repeats too. The page
+so that you notice. `SHAKE` and `SWAY` say how much of it reaches the car, `HEAD_SHAKE` and `HEAD_SWAY`
+the head: that is what moves the phone in the picture, and its seek bar has to stay easy to hit. All of it is made once for every frame of the loop, so it repeats too. The page
 needs to know how the head moved (`head` in `track.json`) to keep the song on the phone and the signs
 behind the dashboard.
