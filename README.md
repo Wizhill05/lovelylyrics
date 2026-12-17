@@ -1,136 +1,170 @@
-# lovelylyrics
+<h1 align="center">lovelylyrics</h1>
 
-Live, word-by-word lyrics in your browser for whatever is playing on your computer.
+<p align="center">
+  Live, word-by-word lyrics in your browser, for whatever is playing on your computer.<br>
+  Linux, macOS and Windows. One line to install, no account, no admin password.
+</p>
 
-A web version of [ilovelyrics](https://github.com/Wizhill05/ilovelyrics), the KDE Plasma widget. A
-small helper runs on your computer, watches your music players (MPRIS: Spotify, VLC, Elisa,
-browsers, mpv with mpris…), finds the lyrics, and serves the page at `http://127.0.0.1:47523/`.
+<p align="center">
+  <a href="https://github.com/Wizhill05/lovelylyrics/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Wizhill05/lovelylyrics?color=8ace00&label=release"></a>
+  <a href="https://github.com/Wizhill05/lovelylyrics/actions/workflows/test.yml"><img alt="Tests" src="https://github.com/Wizhill05/lovelylyrics/actions/workflows/test.yml/badge.svg?branch=main"></a>
+  <a href="LICENSE"><img alt="Licence: GPL-3.0" src="https://img.shields.io/github/license/Wizhill05/lovelylyrics?color=8ace00"></a>
+</p>
 
-Works on Linux, macOS and Windows (10/11). No admin password is needed.
+![The Tunnel theme playing Discipline: a night drive through a road tunnel, with the words hanging in white from the ceiling as they are sung and glowing tail lights ahead](docs/tunnel.webp)
+
+Play a song and the words light up as they are sung. There is nothing to set up per song. Open the
+page full screen and pick a theme that does something more fun than scrolling.
 
 ## Install
 
-Copy-paste one line, wait for "Done!", then play a song.
+Copy one line, wait for "Done!", then play a song.
 
-**Windows** — open PowerShell and paste:
+**Linux and macOS**, in a terminal:
+
+```sh
+curl -fsSL https://lyly.aryansingh.space | bash
+```
+
+**Windows 10 and 11**, in PowerShell:
 
 ```powershell
 irm https://lyly.aryansingh.space | iex
 ```
 
-**macOS** — open Terminal and paste:
+Then type `lyly` to open the lyrics page (in a **new** window, if it is not found). The helper stays
+in the background and starts again when you sign in.
+
+To get the newest version later:
 
 ```sh
-curl -fsSL https://lyly.aryansingh.space | bash
+lyly update
 ```
 
-**Linux** — open a terminal and paste the same line as macOS:
+<details>
+<summary>What the installer does, and what Linux may ask for</summary>
 
-```sh
-curl -fsSL https://lyly.aryansingh.space | bash
-```
+<br>
 
-`lyly.aryansingh.space` hands PowerShell `install.ps1` and curl `install.sh`, straight from this
-repository (see `site/`). The long form works too:
-`irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1 | iex`.
+- `lyly.aryansingh.space` hands curl `install.sh` and PowerShell `install.ps1`, straight from this
+  repository (see `site/`). The long form works too:
+  `irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1 | iex`.
+- It downloads the newest release (about 60 MB, nearly all of it the Tunnel theme's video) and, once,
+  a small private copy of Python (about 30 MB). On Linux your own Python 3.8+ is used when there is one.
+- Everything is installed for your user only.
+- On Linux a small program talks to your music players. The installer uses a ready-made copy when it
+  works on your computer, and otherwise builds it. If the pieces for that are missing, it stops and
+  shows the command to run:
 
-The first install also sets up a small, private copy of Python just for lovelylyrics (about
-30 MB, one time). On Linux your existing Python 3.8+ is used when there is one. When it finishes,
-open a **new** terminal/PowerShell window if `lyly` is not found, and type:
+  | | |
+  | --- | --- |
+  | Debian, Ubuntu | `sudo apt install gcc pkg-config libsystemd-dev` |
+  | Fedora | `sudo dnf install gcc pkgconf systemd-devel` |
+  | Arch | `sudo pacman -S --needed gcc pkgconf systemd-libs` |
+  | openSUSE | `sudo zypper install gcc pkgconf systemd-devel` |
 
-```sh
-lyly
-```
+</details>
 
-That opens the lyrics page in your browser. The helper keeps running in the background and starts
-again when you sign in. On Linux it needs the small program that talks to your music players: the
-installer uses a ready-made copy when one works on your computer, builds it when the developer
-pieces are already installed, and otherwise stops with the exact package command to run
-(`sudo apt install gcc pkg-config libsystemd-dev` on Debian/Ubuntu, `sudo dnf install gcc pkgconf
-systemd-devel` on Fedora, `sudo pacman -S --needed gcc pkgconf systemd-libs` on Arch, and
-`sudo zypper install gcc pkgconf systemd-devel` on openSUSE). Run the install line again after that.
+## Themes
 
-### The `lyly` command
+| Word | Chalk |
+| :---: | :---: |
+| ![Word theme playing Code Monkey: the song is typed into an old word processor on a CRT monitor](docs/word.webp) | ![Chalk theme playing Re: Your Brains: hand-drawn words appear one by one, with a little eye next to "see"](docs/chalk.webp) |
+| *Code Monkey* by Jonathan Coulton | *Re: Your Brains* by Jonathan Coulton |
 
-| Command | Does |
+| Lyric sheet | Brat |
+| :---: | :---: |
+| ![Lyric sheet playing Code Monkey: the cover next to the song, the sung line lighting up letter by letter](docs/sheet.webp) | ![Brat theme playing Echoplex: one lowercase word at a time on lime green](docs/brat.webp) |
+| *Code Monkey* by Jonathan Coulton | *Echoplex* by Nine Inch Nails |
+
+The clip at the top is Tunnel playing *Discipline* by Nine Inch Nails.
+
+- **Tunnel**: a night drive through a road tunnel, seen from the driver's seat. The lyrics hang from the
+  ceiling ahead, each word as it is sung. The phone on the dashboard shows the song, and its buttons
+  and seek bar work.
+- **Word**: the song is typed into an old word processor on a CRT monitor, with typos, red squiggles
+  and a grammar checker that judges the lyrics.
+- **Chalk**: hand-drawn words that act out what they mean, some with a little doodle.
+- **Lyric sheet**: the cover and the whole song, the sung line lighting up letter by letter. Click a line to jump there.
+- **Brat**: one lowercase word on lime green. That's it.
+
+Move the mouse to show the theme menu, or press `1` to `5`. Tunnel, Word and Chalk use WebGL2. Word is the
+heaviest: if it stutters, turn on *Word theme: lower resolution* in the settings.
+
+## Features
+
+- **Many lyric sources at once**: LyricsPlus, Better Lyrics, LRCLIB, NetEase, Kugou and others. They are
+  compared with each other, so a wrong version is voted out.
+- **Works with your players**: on Linux any MPRIS player (Spotify, VLC, Elisa, browsers, mpv with its MPRIS
+  plugin), on Windows the apps that show up in the system's media controls, on macOS Spotify and Apple Music.
+- **Offline lyrics**: every song you play is saved as a readable `.lrc` file and works without internet
+  next time. You can edit them or drop in your own.
+- **Timing fixer** for songs whose lyrics are early or late. The fix is remembered for that song.
+- **On another screen**: show the lyrics on a phone, tablet or TV on the same Wi-Fi.
+- **Easy on the battery**: animation is capped at 60 fps, which you can change in the settings.
+- **Private**: the page is served by your own computer and only works there. See [SECURITY.md](SECURITY.md).
+- **Rude-word filter**, if you want one.
+
+## Shortcuts
+
+Move the mouse to show the controls. They fade out when it rests.
+
+| Key | Action |
 | --- | --- |
-| `lyly` or `lyly open` | Open the lyrics page (starts the helper first if needed) |
-| `lyly status` | Is it running? Which version and port? |
-| `lyly start` / `lyly stop` / `lyly restart` | Start, stop or restart the background helper |
-| `lyly logs` | Show the last log lines (`lyly logs -f` to follow) |
+| `Space` | Play or pause |
+| `←` / `→` | Back or forward 5 seconds |
+| `P` / `N` | Previous or next song |
+| `1` to `5` | Brat, Lyric sheet, Chalk, Word, Tunnel |
+| `F` | Full screen |
+| `S` | Settings |
+| `R` | Wrong lyrics? Try another source |
+| `O` | Open the timing panel |
+| `T` | Tap when you hear a line start, to set the timing (taps are combined) |
+| `↑` / `↓` | Nudge the timing by 10 ms (`Shift`: 100 ms) |
+| Mouse wheel | Nudge the timing by 50 ms (`Shift`: 10 ms, `Ctrl`: 250 ms) |
+| `Backspace` | Reset the song's timing (with the timing panel open) |
+
+## The `lyly` command
+
+| Command | What it does |
+| --- | --- |
+| `lyly` | Open the lyrics page, and start the helper first if needed |
 | `lyly update` | Download and install the newest version |
+| `lyly status` | Is it running? Which version and port? |
+| `lyly start`, `stop`, `restart` | Control the background helper |
+| `lyly logs` | Show the last log lines (`-f` to follow) |
 | `lyly version` | Print the installed version |
-| `lyly help` | Show all commands |
+| `lyly uninstall` | Remove it. Your lyrics and timing fixes stay, unless you add `--purge` |
 
-### Remove it
+If the `lyly` command itself is gone, run `./install.sh --uninstall` (Linux, macOS) or
+`.\install.ps1 -Uninstall` (Windows) from a checkout.
 
-```sh
-lyly uninstall
-```
+## On another screen
 
-Your saved lyrics and timing fixes are kept. Add `--purge` (`lyly uninstall --purge`) to delete
-those too. If the `lyly` command itself is already gone, run `./install.sh --uninstall` (Linux/macOS)
-or `.\install.ps1 -Uninstall` (Windows) from a checkout.
+Settings → *Show on another screen* → *Share on this Wi-Fi* gives you a link to open on a phone, tablet, TV
+or another computer on the same network. It is off until you turn it on and works on the local network only.
+*New link* locks out everyone who has the old one. Your firewall may ask once.
+Details: [SECURITY.md](SECURITY.md#sharing-on-the-local-network).
 
-For developers: `git clone https://github.com/Wizhill05/lovelylyrics.git && cd lovelylyrics &&
-./install.sh` installs from the checkout (on Windows: `.\install.ps1`); re-running either upgrades
-in place and keeps your data.
+**Android (preview)**: `android/` is the same app for phones, reading what is playing from Android itself.
+You build it yourself for now; see [docs/ANDROID.md](docs/ANDROID.md).
 
-## Android (preview)
+## Your files
 
-`android/` is the same app for Android phones: the `web/` lyrics page in a full-screen WebView and
-the Python helper running inside the app (Chaquopy), reading what's playing from Android's media
-sessions. It asks for notification access once, so it can see the player. Build it with
-`cd android && ./gradlew assembleDebug`; see [docs/ANDROID.md](docs/ANDROID.md).
-
-## Using it
-
-Move the mouse to show the controls; they fade out when it rests.
-
-| Key | Does |
+| | Lyrics and timing fixes |
 | --- | --- |
-| Space | play / pause |
-| ← → | seek 5 s back / forward |
-| N, P | next / previous song |
-| O | timing panel |
-| T | tap the moment a line starts: lines the lyrics up (taps are combined) |
-| ↑ ↓ (Shift: ×10), mouse wheel | nudge the timing by 10 ms (wheel: 50 ms, Shift 10, Ctrl 250) |
-| Backspace | reset this song's timing (timing panel open) |
-| R | wrong lyrics? try another source |
-| 1–6 | themes |
-| F | full screen |
-| S | settings |
+| Linux | `~/.local/share/lovelylyrics/` |
+| macOS | `~/Library/Application Support/lovelylyrics/` |
+| Windows | `%APPDATA%\lovelylyrics\` |
 
-### Themes
+`lyrics/` holds the saved songs as `Artist - Title.lrc`, and `offsets.json` the timing fix for each song.
 
-1. **Brat**: the word being sung, big, on lime green.
-2. **Lyric sheet**: the whole song, the sung line lighting up letter by letter; click a line to jump there.
-3. **Chalk**: hand-drawn words and doodles on a blackboard (WebGL2; plain 2D without it).
-4. **Classic**: the lyric sheet with the cover blurred into slowly turning glows, and its own controls.
-5. **Word**: the song typed into an old word processor on a CRT monitor, typos and proofreading
-   included (WebGL2). It is the heaviest theme; if it stutters, turn on *Word theme: lower
-   resolution* in Settings.
-6. **Tunnel**: a dark night drive through a road tunnel, filmed from the dashboard; the lyrics hang
-   in white from the ceiling ahead, tilted towards the car, each word as it is sung (WebGL2). Green
-   signs come up only for messages, such as "fetching lyrics". The song and its controls are on the
-   phone on the dashboard. The drive is a pre-rendered 64-second loop (`tools/tunnel/build_scene.py`,
-   Blender); everything else is drawn live, so a new song never changes the video.
+<details>
+<summary>Configuration (optional)</summary>
 
-Timing fixes are saved per song by the helper and come back the next time that song plays.
-Page settings (theme, frame cap, rude-word filter, a default timing for all songs) are kept in the
-browser.
+<br>
 
-### On another screen
-
-Settings → *Show on another screen* → *Share on this Wi-Fi* lets a phone, tablet, TV or another
-computer on the same network show the lyrics while this device plays: open the link it shows
-(`http://<this device's address>:47524/join/<key>`) in that device's browser. It is off until you
-turn it on, works on the local network only, and *New link* locks out everyone using the old link.
-Your firewall may ask once. Details: [SECURITY.md](SECURITY.md#sharing-on-the-local-network).
-
-## Configuration
-
-Optional: `~/.config/lovelylyrics/config.json`
+`~/.config/lovelylyrics/config.json` on Linux, and `config.json` in the folder above on macOS and Windows:
 
 ```json
 {
@@ -141,60 +175,46 @@ Optional: `~/.config/lovelylyrics/config.json`
 }
 ```
 
-- `lan_port`: the port for *Show on another screen* (default: `port` + 1).
 - `players`: preferred players, in order, used when several are playing.
 - `save_lyrics`: keep found lyrics as `.lrc` files for offline use. When off, they go to a cache.
+- `lan_port`: the port for *Show on another screen* (default: `port` + 1).
 
-Restart after changes: `systemctl --user restart lovelylyrics`.
+Run `lyly restart` after a change. Page settings (theme, frame cap, rude-word filter, a default timing for
+all songs) are kept in the browser.
 
-## How it fits together
-
-```
- music players ──D-Bus/MPRIS──▶ lyricBridge (C, from ilovelyrics)
-                                    │ ws://127.0.0.1:PORT/bridge/<secret key>
-                                    ▼
- lyric sites ◀──HTTPS── helper (Python, stdlib only) ──serves──▶ web app (static, no build step)
-                         lyricsFetch / lyricsStore         ws://127.0.0.1:PORT/ws  (Origin + Host checked)
-```
-
-- `bridge/lyric-bridge.c`: ilovelyrics' MPRIS bridge, unchanged. It is a WebSocket client, so the
-  helper gives it a private, keyed endpoint and starts it as a child process.
-- `helper/lovelylyrics/`: the loopback server (`server.py`), its WebSocket framing (`ws.py`), and
-  the lyric lookup (`lyrics.py`) on top of ilovelyrics' `lyricsFetch.py` and `lyricsStore.py`
-  (`vendor/`, unchanged).
-- `web/`: the page. `js/backend.js` is a port of `LyricBackend.qml` (the lyric clock), `js/main.js`
-  of `CinemaWindow.qml`, `js/themes/` the themes.
-
-### Choices, and why
-
-- **Reused the C bridge and the Python lyric code as they are**, as the brief suggested: they are
-  tested and handle many odd players and lyric sources. The helper is plain Python 3 with no
-  packages to install, like the fetcher.
-- **The helper fetches lyrics, not the page.** Several sources do not allow other sites (CORS),
-  and it keeps the lyric store and timing fixes on disk where ilovelyrics keeps them.
-- **The helper serves the page itself** on `http://127.0.0.1:<port>/`, and there is no hosted
-  copy: that works in every browser, needs no hosting, and the page and the helper always match.
-  Only the page the helper serves itself can use it (see SECURITY.md).
-- **One port, one process.** The bridge talks to the helper over the same loopback port on a
-  path with a random key; other users' connections are refused (see SECURITY.md).
-- **No build step for the web app**: ES modules served as they are. Themes load on first use.
-- **Song and controls bar**: ilovelyrics' Brat theme has only Previous/Next. Here a shared bar
-  with the song, play/pause and a seek bar appears while the mouse moves, so every theme shows
-  where the song is. It can be turned off in Settings. Classic and Word have controls of their own,
-  so they hide it (except on narrow screens for Classic).
+</details>
 
 ## Development
 
 ```sh
-tests/run_all.sh          # everything below
-python3 -m unittest discover -s tests/ref   # ilovelyrics' own tests for the vendored code (bridge under dbus-run-session)
-python3 -m unittest tests/test_helper.py    # helper: security rules and a fake player end to end
-(cd tests/browser && npm install) && tests/browser/run.sh brat sheet chalk classic word tunnel
+git clone https://github.com/Wizhill05/lovelylyrics.git
+cd lovelylyrics
+./install.sh        # installs from the checkout (Windows: .\install.ps1); run it again to upgrade
+tests/run_all.sh    # all tests
 ```
 
-The browser checks run a pretend MPRIS player (`tests/ref/fake_player.py`) in a private D-Bus
-session, the real helper and bridge, and headless Chrome. They use made-up lyrics only.
+| Folder | What it is |
+| --- | --- |
+| `web/` | The page: plain ES modules, no build step. Themes are in `js/themes/` |
+| `helper/` | The background helper: Python 3, standard library only (Windows adds `winrt`) |
+| `bridge/` | The small C program that follows your players on Linux |
+| `tools/tunnel/` | The Blender scene behind the Tunnel theme ([README](tools/tunnel/README.md)) |
 
-## Credits and licence
+The browser checks need `npm install` once in `tests/browser`, then run by theme:
+`tests/browser/run.sh brat sheet chalk word tunnel`. They use a pretend player and made-up lyrics only.
 
-GPL-3.0, like ilovelyrics. See [CREDITS.md](CREDITS.md).
+How the pieces fit together, and why: [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+
+**Releases**: push a tag such as `v0.2.0`. The release workflow builds the archives, and from then on
+`lyly update` and the install line fetch them.
+
+## Licence and credits
+
+[GPL-3.0](LICENSE). Made by [Wizhill05](https://github.com/Wizhill05). lovelylyrics is the web version of
+[ilovelyrics](https://github.com/Wizhill05/ilovelyrics), the KDE Plasma widget.
+
+The songs in the clips were released by their artists under Creative Commons licences:
+*Code Monkey* and *Re: Your Brains* by [Jonathan Coulton](https://www.jonathancoulton.com)
+([CC BY-NC](https://creativecommons.org/licenses/by-nc/3.0/)), and *Discipline* and *Echoplex* from *The Slip*
+by [Nine Inch Nails](https://www.nin.com) ([CC BY-NC-SA](https://creativecommons.org/licenses/by-nc-sa/3.0/us/)).
+The car models, fonts and everything else used here: [CREDITS.md](CREDITS.md).
