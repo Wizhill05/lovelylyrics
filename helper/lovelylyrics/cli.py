@@ -612,9 +612,9 @@ def cmd_update(branch=None):
         print(f"\"{branch}\" is not a branch name. Try for example: lyly update --branch darker-tunnel")
         return 2
     if branch:
-        print(f"Installing the {branch} branch of lovelylyrics…")
+        print(f"Installing the {branch} branch of lovelylyrics…", flush=True)
     else:
-        print("Updating lovelylyrics…")
+        print("Updating lovelylyrics…", flush=True)
     rc = _run_update_installer(branch)
     if rc:
         if branch:
