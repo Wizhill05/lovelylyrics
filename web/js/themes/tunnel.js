@@ -1,4 +1,4 @@
-// "Tunnel": a night drive through a road tunnel, with the lyrics projected in white on its ceiling.
+// "Tunnel": a night drive through a road tunnel, with the lyrics glowing white high up in it, under the ceiling.
 // The green signs overhead carry only messages ("fetching lyrics"). The drive is a pre-rendered loop (tools/tunnel/build_scene.py, Blender Cycles) with no
 // signs in it. Signs and lyrics are drawn here, in 3D, at places the song decides, so changing songs never
 // touches the video.
@@ -6,10 +6,12 @@
 // When they come ("sign" here means either: a piece of lyrics on the ceiling is placed like one):
 //   - The song is cut into groups the Brat way, but at least 500 ms long and never across two lines.
 //     Each group has its own place, such that it leaves the top of the picture the moment the
-//     group stops being sung. Nothing shows there before its words are sung: each word lights up on
-//     the ceiling as it is, a short way ahead of the car (CEILING_AHEAD: so lyrics pass overhead a
-//     moment after they are sung). So quick words come close together, slow ones far apart, and an
-//     instrumental break has none. Nothing comes twice: a word held long passes once, early on.
+//     group stops being sung. Nothing shows there before its words are sung: each word lights up
+//     as it is, a short way ahead of the car (CEILING_AHEAD: so lyrics pass overhead a moment after
+//     they are sung). So quick words come close together, slow ones far apart, and an instrumental
+//     break has none. Nothing comes twice. Lyrics whose place is still far off (words held long, a
+//     slow song) hang no further ahead than CEILING_FLOAT, drifting slowly towards the car as they are
+//     sung, and pass overhead when they are over: on screen they stay as long as they are sung.
 //   - A sign stays where it was put up. The song's clock and the video's drift apart a little; that
 //     is taken up by sliding the signs so slowly that nobody sees it. A seek, a new song or a resume
 //     fades the old signs out and new ones in.
@@ -23,9 +25,12 @@
 //   - Where the road bends, the sight line to each point of a far sign is checked against the walls.
 //   - Then a lens pass (slight barrel, colour fringes, vignette, grain, dirt on the glass) runs over
 //     picture and signs together. A matte keeps them behind the dashboard.
+//
+// The car's sounds (tunnelSound.js) are off unless the settings turn them on; they follow the video.
 
 import { statusText } from "../status.js";
 import { createGL, program, texture, fitCanvas } from "../gl.js";
+import { CarSound, LEVELS } from "./tunnelSound.js";
 
 const MEDIA = "media/tunnel/";
 const SPARE_LEAD_S = 12;    // the second video gets ready this long before the loop's end
@@ -37,7 +42,6 @@ const SPEED = 33.75;                // m/s, if the track does not say
 const MIN_GROUP_NS = 500 * MS;      // like Brat's 200 ms, but a sign needs a little more
 const MIN_SPACING = 12;             // metres between two pieces of lyrics; closer ones share a place
 const HELD_NS = 700 * MS;           // a last word held this long gets a sign of its own: "a", "beat"
-const HOLD_NS = 1100 * MS;          // lyrics pass this long after their start at the latest, however long they are held
 const MAX_HOLD_NS = 9 * SEC;        // nobody sings one word for longer than this
 const TAIL_NS = 400 * MS;           // before a pause the last sign stays this much longer
 const PAUSE_NS = 900 * MS;          // shorter silences are no pause: the sign stays until the next words
@@ -50,15 +54,16 @@ const MAX_SLEW = 0.02;              // a sign 50 m ahead slides by at most this 
 const FADE_OUT_NS = 280 * MS, FADE_WAIT_NS = 180 * MS, FADE_IN_NS = 450 * MS;   // the old ones go first
 
 // ---- the lyrics on the ceiling
-const CEILING_W = 7.8;                  // metres across the road: wider would reach over the lamps
-const CEILING_TILT = 45 * Math.PI / 180; // towards the car: the near edge is at the ceiling, the far one hangs lower
+const CEILING_W = 7.0;                  // metres across the road: wider would reach over the lamps
+const CEILING_TILT = 45 * Math.PI / 180; // towards the car: the near edge is highest, the far one hangs lower
 const CEILING_STRETCH = 0.95;           // their height along that slope (lying flat they would need about 3)
-const CEILING_H = 4;                  // their height before that
+const CEILING_H = 3.6;                // their height before that
+const CEILING_GAP = 0.55;               // how far under the ceiling the near edge is: they hang in the middle of the space over the traffic
 const CEILING_D = CEILING_H * CEILING_STRETCH;
 const CEILING_RUN = CEILING_D * Math.cos(CEILING_TILT), CEILING_DROP = CEILING_D * Math.sin(CEILING_TILT);
 const CEILING_AHEAD = 14;               // metres further up the road than the signs' timing would put them
-const CEILING_NEAR = 64, CEILING_FAR = 76;      // metres: they come up no further ahead than this
-const CEILING_LIGHT = [0.56, 0.555, 0.53];       // linear, added to what the ceiling has
+const CEILING_FLOAT = 58;               // metres: lyrics due further off hang about this far ahead until they come
+const CEILING_LIGHT = [0.56, 0.555, 0.53];       // linear, added to what is behind them
 const WORD_IN_NS = 130 * MS;            // a word comes up this fast
 
 const SIGN_LIGHT = 0.42;                // the signs are drawn, not filmed: this makes them as dark as the drive, linear
@@ -221,14 +226,16 @@ export function songGroups(lines, speed = SPEED) {
 export function songSigns(groups, speed = SPEED) {
     if (!groups.length) return [];
     const least = MIN_SPACING / speed * SEC;
-    const out = groups.map((g) => {
-        // Words held long would still be too far off to see as they are sung: those come sooner.
-        const last = g.words[g.words.length - 1].startNs;
-        return { t: Math.min(g.endNs, Math.max(g.startNs + HOLD_NS, last + HOLD_NS / 2)), from: g.startNs, group: g };
-    }).sort((a, b) => a.t - b.t);
+    // Words held long are far off as they are sung: they hang ahead until then (see shownAhead).
+    const out = groups.map((g) => ({ t: g.endNs, from: g.startNs, group: g })).sort((a, b) => a.t - b.t);
     for (let i = 1; i < out.length; i++) out[i].t = Math.max(out[i].t, out[i - 1].t + least);
     return out;
 }
+
+// How far ahead lyrics are seen when their place is `d` metres ahead: there, near the car; no further
+// than CEILING_FLOAT while it is far off, so that they hang there, drifting slowly nearer, and then
+// come on smoothly.
+export function shownAhead(d) { return CEILING_FLOAT * Math.tanh(d / CEILING_FLOAT); }
 
 // First index whose value is after t, in a sorted list.
 function firstAfter(list, t, value = (v) => v) {
@@ -319,7 +326,8 @@ export class SignRoad {
         for (; this.next < this.list.length; this.next++) {
             const s = this.list[this.next];
             const leaves = this.due(s.t);
-            if (leaves - car > FADE_FAR) break;
+            // (Lyrics held long have their place far off: they go up just before their first word.)
+            if (leaves - car > FADE_FAR && !(s.group && this.due(s.from) - car < this.speed)) break;
             const lead = this.leadAt(leaves, Boolean(s.group));
             this.add({ at: leaves + lead, t: s.t, from: s.from, lead, group: s.group || null, text: s.text || "", born });
         }
@@ -340,8 +348,7 @@ export class SignRoad {
 
     // How solid a sign is: far ones come up slowly, replaced ones fade.
     alpha(s, car, videoNs) {
-        const [near, end] = s.group ? [CEILING_NEAR, CEILING_FAR] : [FADE_NEAR, FADE_FAR];
-        const far = 1 - clamp01((s.at - car - near) / (end - near));
+        const far = s.group ? 1 : 1 - clamp01((s.at - car - FADE_NEAR) / (FADE_FAR - FADE_NEAR));      // (lyrics come up as they are sung)
         const ease = (x) => x * x * (3 - 2 * x);
         const born = ease(clamp01((videoNs - s.born) / FADE_IN_NS));
         const gone = s.gone === null ? 1 : 1 - ease(clamp01((videoNs - s.gone) / FADE_OUT_NS));
@@ -577,11 +584,9 @@ const CEILING_FS = `#version 300 es
 precision highp float;
 in vec3 vAt;               // metres: across from the middle, along the road from the middle
 uniform sampler2D words;   // as for the signs
-uniform sampler2D dirt;
 uniform vec2 area;         // half width, half depth
 uniform vec2 song;         // how far the group is sung (0..1), how long a word takes to come up
 uniform vec3 light;
-uniform vec2 spot;
 uniform float weight;
 uniform float glowOnly;
 out vec4 color;
@@ -604,10 +609,7 @@ void main() {
         spill += lit(textureLod(words, uv + r * vec2(cos(a), sin(a)) * vec2(0.055, 0.13), 4.0)) * (1.0 - 0.6 * r);
     }
     spill = pow(spill / 7.0, 1.8) * 0.16;
-    // The concrete takes the light unevenly.
-    vec3 g = texture(dirt, vAt.xy * vec2(0.11, 0.05) + spot).rgb;
-    float concrete = 1.0 - 0.22 * g.r - 0.10 * g.g;
-    color = vec4(light * (on + spill * (1.0 - on)) * concrete * e.x * e.y * weight, 0.0);
+    color = vec4(light * (on + spill * (1.0 - on)) * e.x * e.y * weight, 0.0);
 }`;
 
 const FULL_VS = `#version 300 es
@@ -838,9 +840,10 @@ export default class TunnelTheme {
     static light = false;
     static ownTransport = true; // the song, its buttons and the seek bar are on the phone
 
-    constructor(root, { backend, requestRender }) {
+    constructor(root, { backend, requestRender, settings }) {
         this.b = backend;
         this.requestRender = requestRender;
+        this.settings = settings;
         this.root = root;
         root.classList.add("theme-tunnel");
         root.replaceChildren();
@@ -931,8 +934,16 @@ export default class TunnelTheme {
         this.onVisibility = () => {
             if (this.video.error && !document.hidden) this.startVideo();
             else this.playOrPause();
+            if (document.hidden) this.sound?.pause();
+            else this.sound?.resume();
         };
         document.addEventListener("visibilitychange", this.onVisibility);
+        // The car's sounds: a browser lets them start only after a click or a key.
+        this.sound = null;
+        this.onSetting = (e) => { if (e.detail === "tunnelSound" || e.detail === "tunnelEngine") this.applySound(); };
+        this.settings?.addEventListener("change", this.onSetting);
+        this.onGesture = () => this.sound?.resume();
+        for (const k of ["pointerdown", "keydown"]) document.addEventListener(k, this.onGesture, true);
         this.failures = 0;
         this.failedAt = 0;
         this.retryTimer = 0;
@@ -1002,8 +1013,9 @@ export default class TunnelTheme {
         }
         if (!this.alive) return;
         const t = this.track;
+        this.applySound();
         if (!this.road) this.road = new SignRoad(t.speed, (car, lyrics) => (lyrics
-            ? leadAt(t, car, this.pictureTop(), t.section.ceilZ - CEILING_DROP / 2) + CEILING_AHEAD : leadAt(t, car, this.pictureTop())));
+            ? leadAt(t, car, this.pictureTop(), t.section.ceilZ - CEILING_GAP - CEILING_DROP / 2) + CEILING_AHEAD : leadAt(t, car, this.pictureTop())));
         this.songKey = "";
         this.update();              // the song may have been here first
         if (this.gl) this.loadMatte();
@@ -1051,6 +1063,14 @@ export default class TunnelTheme {
         img.src = MEDIA + "matte.png";
     }
 
+    applySound() {
+        const level = LEVELS[this.settings?.get("tunnelSound")] ?? 0;
+        if (!this.track?.drive || !this.alive) return;
+        if (!this.sound && level > 0) this.sound = new CarSound(this.track.drive, this.track.duration);
+        this.sound?.setEngine(this.settings?.get("tunnelEngine") !== false);
+        this.sound?.setLevel(level);
+    }
+
     showNote(text) {
         this.note.textContent = text;
         this.note.hidden = false;
@@ -1096,6 +1116,10 @@ export default class TunnelTheme {
         this.alive = false;
         clearTimeout(this.retryTimer);
         document.removeEventListener("visibilitychange", this.onVisibility);
+        this.settings?.removeEventListener("change", this.onSetting);
+        for (const k of ["pointerdown", "keydown"]) document.removeEventListener(k, this.onGesture, true);
+        this.sound?.close();
+        this.sound = null;
         this.canvas.removeEventListener("pointermove", this.onMove);
         this.canvas.removeEventListener("pointerleave", this.onLeave);
         this.canvas.removeEventListener("pointerdown", this.onDown);
@@ -1264,6 +1288,7 @@ export default class TunnelTheme {
         const f = Math.round(mediaTime * track.fps) % track.frames;
         this.lastFrame = f;
         this.videoNs = (this.loops * track.duration + f / track.fps) * SEC;
+        this.sound?.follow(this.loops * track.duration + mediaTime);
         this.frameCover();
         this.followStatus();
         const b = this.b;
@@ -1378,18 +1403,28 @@ export default class TunnelTheme {
         const at = new Float64Array(4);
         const out = [];
         for (const s of this.road.up) {
-            const dist = s.at - car;
+            // Where it is seen, `df` frames from now: lyrics may hang ahead of their place (shownAhead).
+            const placeAt = (df = 0) => {
+                if (!s.group) return s.at - ahead;
+                const c = car + df / track.fps * track.speed;
+                return c + shownAhead(s.at - c) - ahead;
+            };
+            const dist = placeAt() + ahead - car;
             const alpha = this.road.alpha(s, car, this.videoNs);
             if (alpha < 0.004 || dist < 2) continue;
-            const r = roadAt(track, s.at - ahead);
-            const spot = (x, z, d = 0) => [r.x + x * r.c - d * r.s, r.y + x * r.s + d * r.c, z];
+            const spotAt = (df) => {
+                const r = roadAt(track, placeAt(df));
+                return (x, z, d = 0) => [r.x + x * r.c - d * r.s, r.y + x * r.s + d * r.c, z];
+            };
+            const r = roadAt(track, placeAt()), spot = spotAt(0);
             if (s.group) {
                 // Lyrics: not before their time, and gone when their far end has passed overhead.
                 const song = this.sungness(s);
                 if (song[0] <= 0 || song[3] <= 0) continue;
-                const w = project(track, cam, spot(0, track.section.ceilZ - CEILING_DROP, CEILING_RUN / 2), at, 0);
+                const w = project(track, cam, spot(0, track.section.ceilZ - CEILING_GAP - CEILING_DROP, CEILING_RUN / 2), at, 0);
                 if (w < 0.2 || at[1] / w > top) continue;
-                out.push({ s, r, spot, dist, alpha: alpha * song[3], stations: null, eye: cam.p, pts: this.ceilingPoints(s, ahead) });
+                out.push({ s, r, spot, spotAt, dist, alpha: alpha * song[3], stations: null, eye: cam.p,
+                    pts: this.ceilingPoints(placeAt()), ptsAt: (df) => this.ceilingPoints(placeAt(df)) });
                 continue;
             }
             // Passed overhead: nothing of it left in the picture.
@@ -1404,17 +1439,18 @@ export default class TunnelTheme {
                 if (Math.max(...rooms) < -0.5) continue;
                 if (Math.min(...rooms) < 0.3) stations = all;
             }
-            out.push({ s, r, spot, dist, alpha, stations, eye: cam.p });
+            out.push({ s, r, spot, spotAt, dist, alpha, stations, eye: cam.p });
         }
         return out.sort((a, b) => b.dist - a.dist);
     }
 
-    // The corners of a piece of lyrics: [place, across, along, 0]. Its top is the end nearest the car,
-    // which is uppermost in the picture, so the rows read down and pass in the order they are sung.
-    ceilingPoints(s, ahead) {
-        const hw = CEILING_W / 2, hd = CEILING_D / 2, top = this.track.section.ceilZ - 0.02;
+    // The corners of a piece of lyrics seen at `place` on the road: [place, across, along, 0]. Its top is
+    // the end nearest the car, which is uppermost in the picture, so the rows read down and pass in the
+    // order they are sung.
+    ceilingPoints(place) {
+        const hw = CEILING_W / 2, hd = CEILING_D / 2, top = this.track.section.ceilZ - CEILING_GAP;
         return [[-hw, -1], [hw, -1], [hw, 1], [-hw, 1]].map(([x, k]) => {
-            const r = roadAt(this.track, s.at - ahead + k * CEILING_RUN / 2);
+            const r = roadAt(this.track, place + k * CEILING_RUN / 2);
             return [[r.x + x * r.c, r.y + x * r.s, top - CEILING_DROP * (k + 1) / 2], x, k * hd, 0];
         });
     }
@@ -1435,7 +1471,8 @@ export default class TunnelTheme {
         const verts = this.verts;
         let n = 0, x0 = 1, x1 = -1, y0 = 1, y1 = -1;
         for (const cam of cams) {
-            pts.forEach((p, k) => {
+            const at = v.ptsAt ? v.ptsAt(cam.df) : pts;
+            at.forEach((p, k) => {
                 const d = Math.max(0.1, project(track, cam, p[0], clip, k * 4));
                 if (d < 1) { x0 = -1; x1 = y1 = 1; return; }       // beside or behind the camera
                 x0 = Math.min(x0, clip[k * 4] / d); x1 = Math.max(x1, clip[k * 4] / d);
@@ -1443,9 +1480,9 @@ export default class TunnelTheme {
             });
             for (const k of order) {
                 for (let i = 0; i < 4; i++) verts[n++] = clip[k * 4 + i];
-                verts[n++] = pts[k][1];
-                verts[n++] = pts[k][2];
-                verts[n++] = pts[k][3];
+                verts[n++] = at[k][1];
+                verts[n++] = at[k][2];
+                verts[n++] = at[k][3];
             }
         }
         const px = (c, size) => Math.max(0, Math.min(size, Math.round((c + 1) / 2 * size)));
@@ -1461,10 +1498,11 @@ export default class TunnelTheme {
         const open = cameraAt(track, f - this.shutter / 2), shut = cameraAt(track, f + this.shutter / 2);
         let far = 0;
         // (Of lyrics only the part still in the picture counts: the near end may be beside the car.)
-        const points = v.pts ? [-1, 1].map((x) => v.spot(x * CEILING_W / 2, track.section.ceilZ - CEILING_DROP / 2, Math.max(0, 11 - v.dist)))
-            : [-1, 1].flatMap((x) => [-1, 1].map((z) => v.spot(x * track.board.width / 2, track.board.z + z * track.board.height / 2)));
-        for (const p of points) {
-            const a = project(track, open, p, at, 0), b = project(track, shut, p, at, 4);
+        const points = (spot) => v.pts ? [-1, 1].map((x) => spot(x * CEILING_W / 2, track.section.ceilZ - CEILING_GAP - CEILING_DROP / 2, Math.max(0, 11 - v.dist)))
+            : [-1, 1].flatMap((x) => [-1, 1].map((z) => spot(x * track.board.width / 2, track.board.z + z * track.board.height / 2)));
+        const first = points(v.spotAt(-this.shutter / 2)), last = points(v.spotAt(this.shutter / 2));
+        for (let i = 0; i < first.length; i++) {
+            const a = project(track, open, first[i], at, 0), b = project(track, shut, last[i], at, 4);
             far = Math.max(far, Math.hypot(at[0] / a - at[4] / b, (at[1] / a - at[5] / b) * track.height / track.width) * w / 2);
         }
         return far < 0.7 ? 1 : Math.max(3, Math.min(v.pts ? CEILING_SAMPLES : SAMPLES, Math.ceil(far / (v.pts ? 2.5 : 1.5)) + 1));
@@ -1491,7 +1529,10 @@ export default class TunnelTheme {
             const u = this.sign.u;
             const camsFor = new Map();
             const cams = (n) => {
-                if (!camsFor.has(n)) camsFor.set(n, Array.from({ length: n }, (_, i) => cameraAt(track, f + this.shutter * ((i + 0.5) / n - 0.5))));
+                if (!camsFor.has(n)) camsFor.set(n, Array.from({ length: n }, (_, i) => {
+                    const df = this.shutter * ((i + 0.5) / n - 0.5);
+                    return Object.assign(cameraAt(track, f + df), { df });
+                }));
                 return camsFor.get(n);
             };
             gl.useProgram(this.sign.program);
@@ -1508,7 +1549,6 @@ export default class TunnelTheme {
             const c = this.ceiling.u;
             gl.useProgram(this.ceiling.program);
             gl.uniform1i(c.words, 6);
-            gl.uniform1i(c.dirt, 7);
             gl.uniform2f(c.area, CEILING_W / 2, CEILING_D / 2);
             gl.uniform3fv(c.light, CEILING_LIGHT);
             gl.useProgram(this.over.program);
@@ -1526,7 +1566,7 @@ export default class TunnelTheme {
                 gl.activeTexture(gl.TEXTURE6);
                 gl.bindTexture(gl.TEXTURE_2D, v.tex);
                 const song = this.sungness(v.s);
-                gl.uniform2f(kind.u.spot, v.s.seed, v.s.seed * 7.13);
+                if (!v.pts) gl.uniform2f(kind.u.spot, v.s.seed, v.s.seed * 7.13);
                 if (v.pts) {
                     gl.uniform2f(c.song, song[0], song[1]);
                     gl.uniform1f(c.glowOnly, 0);

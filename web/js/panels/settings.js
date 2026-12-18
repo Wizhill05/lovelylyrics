@@ -34,6 +34,8 @@ export class SettingsPanel {
         this.number("Timing for all songs (ms, + = earlier)", "globalOffsetMs", -5000, 5000, 10);
         this.check("Song and controls while the mouse moves", "showTransport");
         this.check("Word theme: lower resolution (faster)", "wordLowRes");
+        this.select("Tunnel theme: car sounds", "tunnelSound", [["off", "Off"], ["quiet", "Quiet"], ["on", "On"]]);
+        this.check("Tunnel theme: engine sound", "tunnelEngine");
 
         this.buildLan();
 

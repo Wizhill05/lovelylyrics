@@ -39,6 +39,9 @@ by `tools/tunnel/cars.py` and changed (new paint, glass, tail lights, spinning w
 [2013 Mercedes-Benz Splinter Passenger van](https://sketchfab.com/3d-models/ae025c380da7453a8912bec06d3557bb) by nekkantisrikar2007,
 [Semi Trailer](https://sketchfab.com/3d-models/f507a422e9344e76934c5fbf06eb81d7) by NoblecatSoft and
 [TIR Silver V1](https://sketchfab.com/3d-models/f1bf3bdecafa401db606548a8be2b83e) by mateusz.swierkowski.
+The driver's hands (rendered only when asked for) are from [Hand Scan 5.1 Right Hand Holding Racket](https://sketchfab.com/3d-models/d71343bba2704bfab8ab024bd4b41732)
+by JMU Libraries (CC-BY-4.0, also from Sketchfab), fetched by `tools/tunnel/build_scene.py` and changed (the racket taken
+out, bent round the steering wheel, the forearm made longer and thicker, brown skin; mirrored for the left hand).
 The sign lettering uses the Overpass font (SIL Open Font License 1.1,
 `web/vendor/overpass/`) and the lyrics use Montserrat Black (the same licence,
 `web/vendor/montserrat/`); see `web/vendor/NOTICES.md`.

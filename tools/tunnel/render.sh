@@ -9,6 +9,12 @@
 #   tools/tunnel/render.sh encode    make tunnel.mp4 again from the kept copy (CRF=21 for a smaller one)
 #   tools/tunnel/render.sh clean     throw this render away
 #
+# It renders at 1920x1080 with 128 samples, and stops sampling a pixel once its noise is under 0.015:
+# about 15 s a frame on an RTX 4060 laptop, 8 hours for the loop. RES, SAMPLES and NOISE choose
+# otherwise when a render begins (SAMPLES=52 NOISE=0.03 is the quick one: 6 s a frame, 3 hours), and
+# HANDS=1 puts the driver's hands on the wheel (they are left out unless asked for); after
+# that, "start" always goes on with what it began with.
+#
 # The frames are big (9 MB each, 17 GB in all), so it works in pieces: render up to BATCH frames, pack
 # them into a nearly lossless video, check that, delete the frames, and go on. At the end the pieces
 # become OUT/tunnel.mp4, next to the track.json and matte.png that belong to it. Copy those three to
@@ -24,12 +30,17 @@ FRAMES=${FRAMES:-1920}          # the whole loop; fewer only to try the script o
 BATCH=${BATCH:-100}
 LIMIT_MB=${LIMIT_MB:-1400}
 CRF=${CRF:-18}                  # of the final video
+RES=${RES:-1920x1080}
+SAMPLES=${SAMPLES:-128}
+NOISE=${NOISE:-0.015}
+HANDS=${HANDS:-0}                # 1: the driver's hands on the wheel
 UNIT=${UNIT:-tunnel-render}
 if [ -z "${BLENDER:-}" ]; then
     BLENDER=$root/tests/out/tunnel/bl/blender/blender
     [ -x "$BLENDER" ] || BLENDER=$(command -v blender || true)
 fi
-frame_mb=10                     # a little more than a frame takes
+frame_mb=10                     # a little more than a frame takes (at 1920x1080)
+guess=16                        # seconds a frame, before it has timed any
 spare_mb=70                     # for the piece being packed, and the final video
 tags=setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709
 
@@ -69,8 +80,32 @@ blender() {     # seconds it may take, then the scene's arguments
     local limit=$1
     shift
     timeout -k 20 "$limit" "$BLENDER" -b --factory-startup --python-exit-code 1 \
-        -P "$OUT/scene/build_scene.py" -- --out "$OUT" --cars "$CARS" --gpu-only "$@" > "$OUT/blender.log" 2>&1 < /dev/null
+        -P "$OUT/scene/build_scene.py" -- --out "$OUT" --cars "$CARS" --gpu-only \
+        --res "$RES" --samples "$SAMPLES" --noise "$NOISE" $([ "$HANDS" = 1 ] && echo --hands) "$@" \
+        > "$OUT/blender.log" 2>&1 < /dev/null
 }
+
+settings() { echo "$RES, $SAMPLES samples, noise $NOISE, $([ "$HANDS" = 1 ] && echo with || echo no) hands"; }
+
+# A render keeps the settings it began with. (One from before there was a choice had the quick one, and a hand.)
+quality() {
+    local w h
+    if [ -s "$OUT/scene/quality" ]; then
+        read -r RES SAMPLES NOISE HANDS < "$OUT/scene/quality"
+        HANDS=${HANDS:-1}
+    elif [ -e "$OUT/scene/copied" ]; then
+        RES=1920x1080 SAMPLES=52 NOISE=0.03 HANDS=1
+    fi
+    w=${RES%x*} h=${RES#*x}
+    frame_mb=$(((w * h * 10 + 2073599) / 2073600))
+    # Measured: about 0.115 s for each sample at 1920x1080 (0.125 with the hands), and in step with the
+    # number of pixels.
+    guess=$(awk -v s="$SAMPLES" -v p=$((w * h)) -v k="$([ "$HANDS" = 1 ] && echo 0.125 || echo 0.115)" \
+        'BEGIN {printf "%.1f", k * s * p / 2073600}')
+}
+
+# Seconds a frame: as the last few batches took, or the guess.
+each() { tail -5 "$OUT/times" 2> /dev/null | awk -v g="$guess" '{f += $1; s += $2} END {printf "%.1f", (f > 0) ? s / f : g}'; }
 
 why() { grep -aE "Error|error|not enough|out of memory" "$OUT/blender.log" | grep -av "^Traceback" | tail -1 | cut -c1-200; }
 
@@ -80,8 +115,10 @@ prepare() {
     if [ ! -e "$OUT/scene/copied" ]; then
         mkdir -p "$OUT/scene"
         cp -r "$here/build_scene.py" "$here/cars.py" "$here/car" "$OUT/scene/" || give_up "could not copy the scene"
+        printf '%s %s %s %s\n' "$RES" "$SAMPLES" "$NOISE" "$HANDS" > "$OUT/scene/quality"
         touch "$OUT/scene/copied"
     fi
+    quality
     [ -e "$OUT/scene/ready" ] && return
     local try
     for try in 1 2 3; do
@@ -153,7 +190,8 @@ run() {
     state running
     say "started: $FRAMES frames, at most $LIMIT_MB MB on disk"
     prepare
-    local next have n to room free tries=0 last=-1 began before
+    say "settings: $(settings)"
+    local next have n to room free tries=0 last=-1 began before per
     while tidy; next=$(packed); [ "$next" -lt "$FRAMES" ]; do
         have=$(waiting "$next")
         # Give up only when it gets no further at all.
@@ -179,8 +217,9 @@ run() {
             say "rendering frames $((next + have)) to $to"
             began=$SECONDS
             before=$have
-            # Six seconds each is normal. Much longer, and it hangs.
-            blender $((600 + (n - have) * 30)) --render --start "$next" --end "$to" ||
+            # Four times as long as a frame takes, and it hangs.
+            per=$(awk -v e="$(each)" 'BEGIN {printf "%d", (e * 4 > 30) ? e * 4 : 30}')
+            blender $((600 + (n - have) * per)) --render --start "$next" --end "$to" ||
                 say "Blender stopped early: $(why)"
             tidy
             have=$(waiting "$next")
@@ -201,8 +240,10 @@ frames_done() {
 }
 
 start() {
-    local tool from names pass=() v keep=()
+    local tool from names pass=() v keep=() want hours
     [ -x "$BLENDER" ] || { echo "Blender not found; set BLENDER=/path/to/blender"; exit 1; }
+    [[ $RES =~ ^[0-9]+x[0-9]+$ && $SAMPLES =~ ^[0-9]+$ && $NOISE =~ ^[0-9.]+$ && $HANDS =~ ^[01]$ ]] ||
+        { echo "RES must be like 1920x1080, SAMPLES a number, NOISE like 0.015, HANDS 0 or 1"; exit 1; }
     for tool in ffmpeg ffprobe systemd-run; do command -v $tool > /dev/null || { echo "$tool is not installed"; exit 1; }; done
     if running; then echo "It is already running."; status; exit 0; fi
     if [ -e "$OUT/state" ] && [ "$(cat "$OUT/state")" = finished ]; then
@@ -211,15 +252,21 @@ start() {
         exit 0
     fi
     mkdir -p "$OUT"
+    want=$(settings)
+    quality
+    [ "$want" = "$(settings)" ] ||
+        echo "Note: this render began with $(settings), and goes on so; \"clean\" first to begin again with $want."
+    hours=$(awk -v n=$((FRAMES - $(frames_done))) -v e="$(each)" 'BEGIN {printf "%.0f", n * e / 3600 + 0.2}')
+    echo "Settings: $(settings). About $(each) s a frame; $hours hours to go."
     if [ -e "$OUT/scene/copied" ] && ! { cmp -s "$here/build_scene.py" "$OUT/scene/build_scene.py" && cmp -s "$here/cars.py" "$OUT/scene/cars.py"; }; then
         echo "Note: the scene has changed since this render began. It goes on with the old one; \"clean\" first to begin again with the new one."
     fi
     [ -e "$CARS/garage-$(sha256sum "$here/cars.py" | cut -c1-12).blend" ] || echo "Note: the first run downloads the cars (160 MB), so it needs the internet once."
-    grep -qs 0 /sys/class/power_supply/A*/online && echo "Warning: the laptop is on battery. Plug it in: this takes about 4 hours."
+    grep -qs 0 /sys/class/power_supply/A*/online && echo "Warning: the laptop is on battery. Plug it in: this takes about $hours hours."
     [ "$(free_mb)" -gt $((LIMIT_MB + 300 - $(used_mb))) ] || echo "Warning: only $(free_mb) MB free on this disk."
     [ "$(free -m | awk '/^Mem/{print $7}')" -gt 4500 ] || echo "Warning: less than 4.5 GB of memory is free. Close something big, or it may be stopped."
     state starting
-    names=(OUT CARS FRAMES BATCH LIMIT_MB CRF BLENDER)
+    names=(OUT CARS FRAMES BATCH LIMIT_MB CRF BLENDER RES SAMPLES NOISE HANDS)
     for v in "${names[@]}"; do pass+=("--setenv=$v=${!v}"); done
     # The machine must not go to sleep meanwhile, not even with the lid closed.
     if systemd-run --user --wait --pipe -q systemd-inhibit --what=sleep:idle:handle-lid-switch true 2> /dev/null; then
@@ -248,16 +295,18 @@ start() {
 status() {
     local done now left each
     [ -e "$OUT/state" ] || { echo "Nothing rendered yet in $OUT"; return; }
+    quality
     done=$(frames_done)
     now=$(cat "$OUT/state")
     if running; then now=running; elif [ "$now" = running ] || [ "$now" = starting ]; then now="stopped (\"start\" goes on from here)"; fi
     echo "State:   $now"
     echo "Frames:  $done of $FRAMES ($((done * 100 / FRAMES))%)"
     if [ "$now" = running ] && [ "$done" -lt "$FRAMES" ]; then
-        each=$(tail -5 "$OUT/times" 2> /dev/null | awk '{f += $1; s += $2} END {printf "%.1f", (f > 0) ? s / f : 5.5}')
+        each=$(each)
         left=$(awk -v n=$((FRAMES - done)) -v e="$each" 'BEGIN {printf "%d", n * e + 400}')
-        echo "To go:   about $((left / 3600)) h $((left % 3600 / 60)) min, until $(date -d "+$left seconds" +%H:%M) ($each s a frame)"
+        echo "To go:   about $((left / 3600)) h $((left % 3600 / 60)) min, until $(date -d "+$left seconds" '+%a %H:%M') ($each s a frame)"
     fi
+    echo "Settings: $(settings)"
     echo "On disk: $(used_mb) MB (at most $LIMIT_MB MB), $(free_mb) MB free"
     [ "$now" = finished ] && echo "Video:   $OUT/tunnel.mp4 (an overview: $OUT/sheet.jpg)"
     echo "Log:     $OUT/log.txt"
@@ -285,7 +334,7 @@ case ${1:-} in
         running && { echo "It is still rendering; stop it first."; exit 1; }
         [ -e "$OUT/state" ] || { echo "There is no render in $OUT"; exit 1; }
         rm -rf "${OUT:?}/frames" "${OUT:?}/pieces" "${OUT:?}/scene"
-        rm -f "${OUT:?}"/{state,times,log.txt,blender.log,light.npy,track.json,matte.png,tunnel.mp4,tunnel.tmp.mp4,sheet.jpg,.lock}
+        rm -f "${OUT:?}"/{state,times,log.txt,blender.log,light.npy,light.json,track.json,matte.png,tunnel.mp4,tunnel.tmp.mp4,sheet.jpg,.lock}
         echo "Cleaned $OUT"
         ;;
     *)

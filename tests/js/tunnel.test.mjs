@@ -2,7 +2,7 @@
 // what the tunnel's walls hide, and where the phone's screen is. All lyrics here are made up.
 // Run: node tests/js/tunnel.test.mjs
 import assert from "node:assert/strict";
-import { SignRoad, cabinAt, layLyrics, leadAt, lensAt, quadToUnit, roadAt, sightRoom, songGroups, songSigns, stationsTo, unitToQuad } from "../../web/js/themes/tunnel.js";
+import { SignRoad, cabinAt, layLyrics, leadAt, lensAt, quadToUnit, roadAt, shownAhead, sightRoom, songGroups, songSigns, stationsTo, unitToQuad } from "../../web/js/themes/tunnel.js";
 
 const MS = 1e6, SEC = 1e9, SPEED = 33.75;
 const line = (index, t0, words, gap) => ({
@@ -89,33 +89,40 @@ assert.equal(text(songGroups([line(0, 0, ["go", "(la", "la", "la)", "on"], 100)]
 {
     const gs = songGroups([line(0, 10000, ["a1", "a2", "a3", "a4", "a5", "a6"], 250), line(1, 11500, ["b1", "b2", "b3"], 1000)]);
     const signs = songSigns(gs);
-    assert.deepEqual(signs.map((s) => s.t), gs.map((g) => Math.min(g.endNs, g.startNs + 1100 * MS)));
+    assert.deepEqual(signs.map((s) => s.t), gs.map((g) => g.endNs));
     assert.ok(Math.max(...gaps(signs).slice(0, 2)) < 18 && Math.min(...gaps(signs).slice(2)) > 33, gaps(signs).join());
 }
-// A word held long shows once, soon enough to be in sight when it is sung.
+// A word held long shows once, and stays until it is let go: its place is far off as it is sung, so
+// it hangs ahead, drifting nearer, and comes on when it is over.
 {
     const l = line(0, 10000, ["hold", "on"], 600);
     l.tokens[1].endNs = (10600 + 3600) * MS;
     const gs = songGroups([l, line(1, 14200, ["next"], 600)]);
     const held = songSigns(gs).filter((s) => s.group === gs[1]);
-    assert.deepEqual(held.map((s) => [s.from / MS, s.t / MS]), [[10600, 11700]]);
+    assert.deepEqual(held.map((s) => [s.from / MS, s.t / MS]), [[10600, 14200]]);
+    const lead = 25, ahead = (secs) => shownAhead(lead + secs * 45);       // at 162 km/h, `secs` before it is due
+    assert.ok(ahead(3.6) < 58 && ahead(3.6) > 50, "far off: it hangs ahead");
+    assert.ok(ahead(3.6) - ahead(2.6) < 4, "drifting nearer, slowly");
+    near(ahead(0), lead, 0.06 * lead, "and about in its place when it is due");
+    near(shownAhead(12), 12, 0.2, "where it leaves the picture, all but exactly");
+    for (let d = 0; d < 300; d += 1) assert.ok(shownAhead(d + 1) > shownAhead(d), "never the wrong way");
 }
 // Words too quick for a sign each, but the last one held: "a", "beat", not "a beat" twice.
 {
     const l = line(0, 10000, ["a", "beat"], 440);
     l.tokens[1].endNs = 11730 * MS;
     const signs = songSigns(songGroups([l, line(1, 11730, ["next"], 600)]));
-    assert.deepEqual(signs.map((s) => [text(s.group), s.t / MS]), [["a", 10440], ["beat", 11540], ["next", 12730]]);
+    assert.deepEqual(signs.map((s) => [text(s.group), s.t / MS]), [["a", 10440], ["beat", 11730], ["next", 12730]]);
     // No room for a sign of its own: they stay together.
     l.tokens[1].startNs = l.tokens[0].endNs = 10150 * MS;
     assert.deepEqual(songGroups([l]).map(text), ["a beat"]);
 }
-// ... once, even if it is never let go.
+// ... once, even if it is never let go: for nine seconds at the most.
 {
     const l = line(0, 10000, ["aaah"], 600);
     l.tokens[0].endNs = 40000 * MS;
     const signs = songSigns(songGroups([l]));
-    assert.deepEqual(signs.map((s) => s.t / MS), [11100]);
+    assert.deepEqual(signs.map((s) => s.t / MS), [19000]);
 }
 // Repeated lyrics get their own sign each time.
 assert.equal(songSigns(songGroups([0, 1, 2].map((i) => line(i, 5000 + i * 600, ["again"], 600)))).length, 3);
@@ -185,6 +192,16 @@ const newRoad = (v = 0) => {
     });
     for (const [s, t] of left) if (s.group && t < 21.5 * SEC) near(t, s.group.endNs, 40 * MS, "leaves with its words");
     assert.ok(left.size > 25);
+}
+{
+    // A slow song: a word held 6 s is up before it is sung and stays until it is let go, at 162 km/h.
+    const l = line(0, 10000, ["stay"], 600);
+    l.tokens[0].endNs = 16000 * MS;
+    const road = new SignRoad(45, () => lead);
+    road.show(songSigns(songGroups([l, line(1, 16000, ["go"], 600)])), "", 0);
+    const seen = [];
+    drive(road, 5, 16.5, (v) => v, true, (v, up) => { if (up.some((s) => text(s.group) === "stay")) seen.push(v / SEC); });
+    assert.ok(seen[0] < 10 && seen.at(-1) > 15.9, `up from ${seen[0]} s to ${seen.at(-1)} s`);
 }
 {
     // The clocks drift (the video hiccups by 200 ms): signs slide very slowly, never jump, the near

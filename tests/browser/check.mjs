@@ -455,6 +455,10 @@ try {
                 const went = await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / window.lovelylyrics.backend.lengthNs);
                 check("tunnel: tapping the phone's seek bar seeks", sought, `${JSON.stringify(half)} went to ${went.toFixed(3)}`);
                 // The bar can be held and dragged, also when the pointer slips off it on the way.
+                // The phone shakes with the camera, tens of pixels in the time of a drag, so the drive
+                // is held still for it (the video paused): then where it is aimed is where it lands.
+                await page.evaluate(() => window.lovelylyrics.theme.video.pause());
+                await sleep(300);
                 const from = await onPhone("seek", 0.5), to = await onPhone("seek", 0.25);
                 await page.mouse.move(from[0], from[1]);
                 await page.mouse.down();
@@ -467,6 +471,7 @@ try {
                 }, 5000);
                 const end = await page.evaluate(() => window.lovelylyrics.backend.audioPosNs / window.lovelylyrics.backend.lengthNs);
                 check("tunnel: the phone's seek bar can be dragged", dragged, `went to ${end.toFixed(3)}`);
+                await page.evaluate(() => window.lovelylyrics.theme.playOrPause());
                 await page.mouse.move(5, 5);
             }
             // A new song changes the words, not the drive.
@@ -483,6 +488,22 @@ try {
             check("tunnel: the video is not reloaded for a new song", before === after && before.endsWith("tunnel.mp4"), after);
             await sleep(900);
             await page.screenshot({ path: `${outDir}/tunnel.png` });
+            // The car's sounds: on from the settings, in step with the video, and off again. (Only with a
+            // track.json that has them.)
+            const sound = await page.evaluate(async () => {
+                const L = window.lovelylyrics, th = L.theme;
+                if (!th.track.drive) return { skipped: true };
+                const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+                L.settings.set("tunnelSound", "on");
+                await wait(1500);
+                const s = th.sound, out = { state: s?.ctx?.state, ahead: s ? s.until - (th.loops * th.track.duration + th.lastMedia) : null };
+                L.settings.set("tunnelSound", "off");
+                await wait(900);
+                out.after = s?.ctx?.state;
+                return out;
+            });
+            if (sound.skipped) console.log("  (car sounds not checked: this track.json has none)");
+            else check("tunnel: car sounds go with the video, and stop", sound.state === "running" && sound.ahead > 0 && sound.ahead < 1 && sound.after === "suspended", JSON.stringify(sound));
             // The browser takes the graphics context away (the driver was reset) and gives it back.
             const again = await page.evaluate(async () => {
                 const th = window.lovelylyrics.theme, x = th.gl.getExtension("WEBGL_lose_context");

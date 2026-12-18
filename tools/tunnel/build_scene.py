@@ -29,12 +29,14 @@
 
 import bpy
 import bmesh
+import hashlib
 import json
 import math
 import numpy as np
 import os
 import random
 import sys
+import urllib.request
 from mathutils import Euler, Matrix, Quaternion, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -46,8 +48,8 @@ import cars  # noqa: E402
 FPS = 30
 LOOP = 64.0                     # seconds
 FRAMES = int(LOOP * FPS)        # 1920
-SPEED = 33.75                   # m/s, about 121 km/h
-DIST = SPEED * LOOP             # 2160 m driven per loop
+SPEED = 45.0                    # m/s, 162 km/h
+DIST = SPEED * LOOP             # 2880 m driven per loop
 S_MIN, S_MAX = -140.0, DIST + 700.0   # the stretch of tunnel that is built
 
 # Cross-section (x across, right positive; z up). Three 3.5 m lanes, traffic keeps right.
@@ -64,23 +66,23 @@ CAM_SIDE = 0.05
 CAM_Z = 1.2
 CAM_PITCH = math.radians(-2.0)
 # How much of the road's shaking, and of the leaning in bends and lane changes, reaches the car and the
-# driver's head in it. The head's is what moves the phone in the picture: its seek bar has to be easy to hit.
-SHAKE, SWAY = 0.65, 0.75
-HEAD_SHAKE, HEAD_SWAY = 0.20, 0.40
+# driver's head in it: all of it. The phone shakes in the picture with the head.
+SHAKE, SWAY = 1.0, 1.0
+HEAD_SHAKE, HEAD_SWAY = 1.0, 1.0
 LOOK, EXPOSURE = "AgX - Very High Contrast", -0.45
-SHUTTER = 0.45                  # of a frame: the motion blur
+SHUTTER = 0.8                   # of a frame: the motion blur
 FOCAL = 20.0                    # mm on a 36 mm wide sensor
 
 CAR_AMBIENT = 0.5               # how much of the tunnel's own glow is on the other cars
 HEADLIGHT_WATTS, OUR_BEAM_WATTS = 3000.0, 2200.0     # each lamp: the other cars', ours
 
 # Repeating features (all divide DIST).
-LIGHT_STEP = 6.0                # at this speed more than five lamps go by every second
+LIGHT_STEP = 6.0                # at this speed more than seven lamps go by every second
 LIGHT_FIRST = 0.5
-LAMP_WATTS = 2300.0
+LAMP_WATTS = 1150.0
 LAMP_CONE, LAMP_EDGE = 74.0, 0.75  # its beam (degrees) and how soft it ends: pools of light, dark between
 LAMP_AIM = 4.9                   # where it meets the road, from the middle
-LAMP_GLOW = 40.0                 # of the lamps themselves
+LAMP_GLOW = 20.0                 # of the lamps themselves
 LAMP_ON = {"cars": 0.3, "cabin": 0.10}    # of it on the cars, and on the dashboard, so that flickers only a little
 LAMPS_AHEAD, LAMPS_FADE, LAMPS_BEHIND = 90.0, 40.0, 24.0
 GLARE, RED_GLARE = 0.30, 1.7     # around everything bright; around the red lights, on top
@@ -171,13 +173,14 @@ def set_keys(ob, channel, values, first=0):
     values = np.asarray(values, float)
     setattr(ob, channel, values[0])
     ob.keyframe_insert(channel, frame=first)
-    act = ob.animation_data.action
+    path = ob.path_from_id(channel)             # (a pose bone's keys are its armature's)
+    act = ob.id_data.animation_data.action
     curves = getattr(act, "fcurves", None)
     if curves is None:
         curves = [fc for layer in act.layers for strip in layer.strips for bag in strip.channelbags for fc in bag.fcurves]
     n = len(values)
     for fc in curves:
-        if fc.data_path != channel:
+        if fc.data_path != path:
             continue
         fc.keyframe_points.add(n - len(fc.keyframe_points))
         co = np.empty(2 * n)
@@ -856,20 +859,27 @@ PALETTE = [(0.014, 0.045, 0.075), (0.008, 0.008, 0.009), (0.040, 0.043, 0.050), 
            (0.010, 0.030, 0.11), (0.030, 0.030, 0.034), (0.10, 0.10, 0.095), (0.012, 0.035, 0.028), (0.20, 0.055, 0.006), (0.012, 0.035, 0.12)]
 
 
-# The drive. We do 121 km/h; the lanes left of, under and right of the middle do 98, 87 and 78, so we
-# keep catching cars up and weave round them. OUR_LANE: when we start to change lane, and to which.
-# OVERTAKES: when we draw level with a car, its lane, what it is, and its colour; then when it changes
-# lane, if it does, and to which. Keep them apart: we must have left a lane before its next car (about
-# 15 m away when we are half across), and not come back too soon. check_traffic() looks.
-LANE_SLOWER = (6.5, 9.5, 12.0)      # m/s
-CHANGE_TIME = 2.4
-OUR_LANE = [(5.2, 0), (13.2, 1), (20.2, 2), (28.2, 1), (34.7, 0), (45.2, 1), (51.7, 2), (58.2, 1)]
+# The drive. We do 162 km/h; the lanes left of, under and right of the middle do 126, 115 and 104, so we
+# keep catching cars up and weave round them. OUR_LANE: when we start to change lane, to which, and how
+# long it takes. OVERTAKES: when we draw level with a car, its lane, what it is, and its colour; then when
+# it changes lane, if it does, and to which. Keep them apart: we must have left a lane before its next
+# car, and not come back too soon. check_traffic() looks.
+LANE_SLOWER = (10.0, 13.0, 16.0)    # m/s
+OUR_LANE = [
+    (3.0, 2, 2.4), (9.5, 1, 2.4), (15.0, 0, 2.5), (21.5, 1, 2.4), (27.0, 2, 2.4),
+    (33.5, 1, 2.5), (39.5, 0, 2.4), (46.0, 1, 2.4), (52.0, 2, 2.5), (58.5, 1, 2.4),
+]
+US_GAP, CAR_GAP = 5.0, 4.0          # check_traffic: how near we may come to a car, and two cars to each other
 OVERTAKES = [
-    (8.6, 1, "eclass", 0), (11.6, 1, "fit", 4), (23.4, 1, "volvo", 3), (37.9, 1, "wagon", 1), (41.5, 1, "model3", 0, 38.2, 2),
-    (54.9, 1, "sprinter", 6, 52.4, 0),
-    (16.8, 0, "model3", 5), (25.5, 0, "eclass", 1), (48.6, 0, "wagon", 2), (51.2, 0, "fit", 8), (61.6, 0, "volvo", 7),
-    (2.5, 2, "sprinter", 0), (7.4, 2, "damas", 6), (15.0, 2, "lorry", 9), (31.0, 2, "fit", 3), (36.1, 2, "volvo", 2),
-    (39.5, 2, "damas", 4), (47.2, 2, "lorry", 3), (61.0, 2, "eclass", 5),
+    (3.9, 0, "model3", 3), (7.5, 0, "model3", 4), (10.3, 0, "fit", 2), (14.5, 0, "model3", 8), (26.6, 0, "volvo", 6),
+    (29.4, 0, "volvo", 5), (31.7, 0, "eclass", 8), (33.8, 0, "volvo", 9), (36.5, 0, "eclass", 2), (50.1, 0, "eclass", 1),
+    (54.5, 0, "sprinter", 5), (58.1, 0, "eclass", 8), (61.0, 0, "model3", 1), (63.3, 0, "model3", 3),
+    (6.3, 1, "eclass", 4), (9.3, 1, "volvo", 9), (17.7, 1, "fit", 3), (19.4, 1, "fit", 9), (21.1, 1, "fit", 5),
+    (29.6, 1, "model3", 7), (31.7, 1, "volvo", 5), (42.4, 1, "sprinter", 1), (45.2, 1, "model3", 6), (54.7, 1, "wagon", 8),
+    (56.6, 1, "wagon", 0), (58.3, 1, "fit", 2),
+    (2.8, 2, "eclass", 2), (13.5, 2, "sprinter", 3), (16.7, 2, "wagon", 5), (22.3, 2, "volvo", 4), (25.8, 2, "lorry", 2),
+    (36.1, 2, "wagon", 4), (38.5, 2, "wagon", 2), (40.1, 2, "eclass", 6), (41.6, 2, "sprinter", 5), (44.0, 2, "volvo", 9),
+    (45.7, 2, "volvo", 3), (47.2, 2, "wagon", 4), (49.3, 2, "model3", 0), (61.0, 2, "damas", 9),
 ]
 SEEN_AHEAD, SEEN_BEHIND = 470.0, 25.0
 RUNNING, BRAKING = 0.75, 1.3         # how bright the tail lights are: always on, for the night of it
@@ -880,16 +890,15 @@ TAIL_WATTS = 60.0                   # what each of them throws on the road, time
 def lane_x(t):
     """Our place across the road at time t (an array), and its first two derivatives."""
     t = np.asarray(t, float) % LOOP
-    x = np.full_like(t, LANES[1])
     v, a = np.zeros_like(t), np.zeros_like(t)
     at = LANES[OUR_LANE[-1][1]]
-    x[:] = at
-    for start, lane in OUR_LANE:
-        u = np.clip((t - start) / CHANGE_TIME, 0.0, 1.0)
+    x = np.full_like(t, at)
+    for start, lane, long in OUR_LANE:
+        u = np.clip((t - start) / long, 0.0, 1.0)
         d = LANES[lane] - at
         x += d * (10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5)
-        v += d * (30 * u ** 2 - 60 * u ** 3 + 30 * u ** 4) / CHANGE_TIME
-        a += d * (60 * u - 180 * u ** 2 + 120 * u ** 3) / CHANGE_TIME ** 2
+        v += d * (30 * u ** 2 - 60 * u ** 3 + 30 * u ** 4) / long
+        a += d * (60 * u - 180 * u ** 2 + 120 * u ** 3) / long ** 2
         at = LANES[lane]
     return x, v, a
 
@@ -909,9 +918,9 @@ def car_x(car, t, m=0, k=0):
 
 def check_traffic():
     """Nobody may touch: the least gap between any two cars that are side by side or nose to tail."""
-    t = np.arange(0, LOOP, 1 / 15)
+    t = np.arange(FRAMES) / FPS
     half = {"lorry": (6.9, 10.7, 1.3), "sprinter": (3.2, 3.2, 1.05)}
-    seen = [("us", SPEED * t * 0, lane_x(t)[0], 2.3, 2.3, 0.95)]
+    seen = [("us", SPEED * t * 0, drive()["car"]["x"], 2.3, 2.3, 0.95)]
     for k, car in enumerate(OVERTAKES):
         for m in (-1, 0, 1):
             slower = LANE_SLOWER[car[1]]
@@ -925,11 +934,13 @@ def check_traffic():
             across = abs(a[2] - b[2]) - a[5] - b[5]
             near = (np.minimum(a[1], b[1]) > -12) & (np.maximum(a[1], b[1]) < SEEN_AHEAD)
             gap = np.where(near, np.maximum(along, across * 8), 99)      # a hand's width sideways is worth a metre ahead
-            worst.append((gap.min(), across[gap.argmin()], along[gap.argmin()], t[gap.argmin()], a[0], b[0]))
+            need = US_GAP if a[0] == "us" else CAR_GAP
+            g = gap.argmin()
+            worst.append((gap[g] - need, across[g], along[g], t[g], a[0], b[0]))
     worst.sort(key=lambda w: w[0])
     for w in worst[:5]:
-        print("closest: %.1f (across %.1f m, along %.1f m) at %.1f s: %s, %s" % w)
-    assert worst[0][0] > 4, "cars too close"
+        print("closest: %.1f m to spare (across %.1f m, along %.1f m) at %.1f s: %s, %s" % w)
+    assert worst[0][0] > 0, "cars too close"
 
 
 def build_traffic():
@@ -1016,19 +1027,56 @@ def follow(push, hz, damping):
     return np.fft.irfft(np.fft.rfft(push) * w0 ** 2 / (w0 ** 2 - w ** 2 + 2j * damping * w0 * w), FRAMES)
 
 
-def bumps():
-    """Joints and patches in the road: a knock at each axle, for the springs to swallow."""
+def knocks():
+    """Joints and patches in the road: (time, size), a knock at each axle."""
     rnd = random.Random(12)
-    out, t = np.zeros(FRAMES), 0.9
+    out, t = [], 0.9
     while t < LOOP - 0.8:
         size = rnd.choice((0.35, 0.5, 0.7, 1.0))
         for late, k in ((0.0, 1.0), (2.45 / SPEED, 0.8)):
-            f = (t + late) * FPS
-            i = int(f)
-            out[i % FRAMES] += size * k * (1 - f + i)
-            out[(i + 1) % FRAMES] += size * k * (f - i)
+            out.append((t + late, size * k))
         t += rnd.uniform(0.7, 2.9)
     return out
+
+
+def bumps():
+    """The knocks, frame by frame, for the springs to swallow."""
+    out = np.zeros(FRAMES)
+    for t, size in knocks():
+        f = t * FPS
+        i = int(f)
+        out[i % FRAMES] += size * (1 - f + i)
+        out[(i + 1) % FRAMES] += size * (f - i)
+    return out
+
+
+# Our indicator: it starts this long before we move over and goes on until we are nearly there.
+BLINK_LEAD, BLINK_HZ = 1.6, 1.5
+
+
+def blinks():
+    """(from, to, side) in seconds; side -1 is left."""
+    out, at = [], OUR_LANE[-1][1]
+    for start, lane, long in OUR_LANE:
+        out.append((start - BLINK_LEAD, start + 0.7 * long, 1 if lane > at else -1))
+        at = lane
+    return out
+
+
+def blinking(t):
+    """Whether our indicator's lamp is lit at time t (seconds, one number)."""
+    t %= LOOP
+    return any(a <= t < b and (t - a) * BLINK_HZ % 1 < 0.5 for a, b, _ in blinks())
+
+
+def passes():
+    """When we draw level with each car: (time, how far across, how much slower it is)."""
+    x = drive()["car"]["x"]
+    out = []
+    for k, car in enumerate(OVERTAKES):
+        f = int(round(car[0] * FPS)) % FRAMES
+        out.append((car[0], float(car_x(car, car[0], 0, k) - x[f]), LANE_SLOWER[car[1]]))
+    return sorted(out)
 
 
 def drive():
@@ -1157,6 +1205,15 @@ def turn_wheel(ob, body, col):
     off = np.abs(np.linalg.norm(rim - hub, axis=1) - np.linalg.norm(rim - hub, axis=1).mean()).max()
     print(f"steering wheel: hub {hub.round(3)}, axis {axis.round(3)}, rim within {off * 1000:.0f} mm")
     assert off < 0.012, "that is not a wheel"
+    # How thick the rim is: the points near its outside, seen along it.
+    outer = np.linalg.norm(rim - hub, axis=1).mean()
+    r = np.linalg.norm((co - hub) - np.outer((co - hub) @ axis, axis), axis=1)
+    band = r > outer - 0.03
+    side = np.arctan2((co - hub) @ up, (co - hub) @ right)[band]
+    along = ((co - hub) @ axis)[band]
+    spans = [(along[k].min(), along[k].max()) for k in (np.floor((side / TAU + 0.5) * 24).astype(int) % 24 == j for j in range(24)) if k.any()]
+    lo, hi = np.median(spans, axis=0)
+    tube, depth = float(hi - lo) / 2, float(hi + lo) / 2
     z = Vector(axis).normalized()
     x = Vector((0, 1, 0)).cross(z).normalized() if abs(z.z) > 0.99 else Vector((0, 0, 1)).cross(z).normalized()
     place = Matrix.Translation(Vector(hub)) @ Matrix((x, z.cross(x), z)).transposed().to_4x4()
@@ -1169,6 +1226,301 @@ def turn_wheel(ob, body, col):
     frames = np.arange(-4, FRAMES + 5)
     turn = drive()["car"]["wheel"][frames % FRAMES]
     set_keys(ob, "rotation_euler", np.stack([0 * turn, 0 * turn, turn], axis=1), -4)
+    WHEEL.update(ob=ob, radius=float(outer) - tube, tube=tube, depth=depth)
+    print(f"steering wheel: rim {2 * (outer - tube) * 1000:.0f} mm across, {2 * tube * 1000:.0f} mm thick")
+
+
+WHEEL = {}
+
+
+# ---- the driver's hands, on the sides of the wheel
+
+# "Hand Scan 5.1 Right Hand Holding Racket" by JMU Libraries (CC-BY-4.0, see CREDITS.md): a scan of a
+# real hand closed round a handle, from the Objaverse dataset like the cars. It is the right hand; the
+# left is the same, mirrored. The handle is cut away and the rim goes where it was. A racket is held
+# like a hand shake, as a wheel is at its sides.
+HAND = dict(file="000-133/d71343bba2704bfab8ab024bd4b41732", sha="69724cd96793a7dfaa89d2a878f4600904d59f4c9f8a7f8bce5354de80272246")
+# Where each holds the rim (degrees from 3 o'clock, anticlockwise: a little above 9 and 3, as at
+# exactly 3 the right hand would be under the bottom of the picture), and where its elbow is, in the
+# body's frame: either side of a driver sitting square behind the wheel.
+HANDS = dict(left=(160.0, Vector((-0.45, 0.20, 0.80))), right=(20.0, Vector((0.0, 0.20, 0.80))))
+SKIN = (0.24, 0.125, 0.08)                   # the skin's colour, linear: brown
+
+
+def fetch_hand(folder):
+    file = os.path.join(folder, "hand.glb")
+    if not os.path.exists(file):
+        print("fetching the hand")
+        os.makedirs(folder, exist_ok=True)
+        with urllib.request.urlopen(cars.BASE + HAND["file"] + ".glb", timeout=120) as r, open(file + ".part", "wb") as fh:
+            fh.write(r.read())
+        os.replace(file + ".part", file)
+    with open(file, "rb") as fh:
+        if hashlib.sha256(fh.read()).hexdigest() != HAND["sha"]:
+            raise SystemExit(f"{file} is not the file this was made for; delete it and try again")
+    return file
+
+
+def skin_material():
+    """Brown skin, a little uneven, with light going a little way under it, and fine pores."""
+    n = Nodes("skin")
+    co = n.new("ShaderNodeTexCoord").outputs["Object"]
+    tint = n.mix(n.noise(co, 60.0, 3.0, 0.5), tuple(c * 0.85 for c in SKIN), tuple(c * 1.15 for c in SKIN))
+    p = n.principled(tint, 0.5, **{"Subsurface Weight": 0.25, "Subsurface Scale": 0.004,
+                                   "Subsurface Radius": (1.0, 0.4, 0.2), "Specular IOR Level": 0.4})
+    n.link(n.bump(n.noise(co, 900.0, 3.0, 0.6), 0.08, 0.0005), p.inputs["Normal"])
+    return n.mat
+
+
+FOREARM = 0.20      # m added to the scan's forearm, which ends half way to the elbow (and past it, out of the picture)
+FLARE = 1.3         # how much thicker it is there than where the scan ends (a man's forearm, round the muscle)
+
+
+def longer_forearm(bm, mid, along):
+    """The scan's forearm ends 12 cm past the wrist, in a flat cap, and would end in the picture. The cap
+    goes, and the forearm goes on past the elbow (out of the picture), getting thicker as a man's does
+    towards it."""
+    first = bm.verts.layers.float.new("first")       # how far out each point of the cut was (copied on as it goes)
+    co = np.array([v.co[:] for v in bm.verts])
+    u = (co - mid) @ along
+    dist = np.linalg.norm((co - mid) - np.outer(u, along), axis=1)
+    # Its middle line: through the middles of cuts across it, between the wrist and the cap.
+    centres = np.array([co[np.abs(dist - d) < 0.002].mean(0) for d in np.arange(0.07, 0.155, 0.01)])
+    c0 = centres.mean(0)
+    fore = np.linalg.svd(centres - c0)[2][0]
+    fore *= np.sign((centres[-1] - centres[0]) @ fore)
+    t = (co - c0) @ fore
+    end = t.max() - 0.05                             # before the cap begins to round off
+    assert dist[t > end - 0.01].min() > 0.08, "the cut would go through the hand"
+    # Thicker from the wrist on, round the middle line.
+    wrist = t[dist < 0.075].max()
+    grow = np.clip((t - wrist) / (end - wrist), 0, 1)
+    grow = 1 + (FLARE ** (1 / 3) - 1) * grow * grow
+    line = c0 + np.outer(t, fore)
+    for v, p, q, g in zip(bm.verts, co, line, grow):
+        v.co = q + (p - q) * g
+    joint = c0 + fore * wrist
+    bmesh.ops.bisect_plane(bm, geom=bm.verts[:] + bm.edges[:] + bm.faces[:], dist=1e-6,
+                           plane_co=c0 + fore * end, plane_no=fore, clear_outer=True)
+    rim = [e for e in bm.edges if e.is_boundary and all(abs((np.array(v.co) - c0) @ fore - end) < 1e-4 for v in e.verts)]
+    assert len(rim) > 20, "no clean end to the forearm"
+    # The cut, as seen along the forearm: an oval round its middle, and how far each point is off it.
+    around = list({v for e in rim for v in e.verts})
+    ring = np.array([v.co[:] for v in around])
+    middle = ring.mean(0)
+    flat = (ring - middle) - np.outer((ring - middle) @ fore, fore)
+    e1 = np.linalg.svd(flat)[2][0]
+    e2 = np.cross(fore, e1)
+    x, y = flat @ e1, flat @ e2
+    a, b = np.abs(x).max(), np.abs(y).max()
+    for v, r in zip(around, np.hypot(x, y)):
+        v[first] = r
+
+    def oval(px, py):
+        """How far out the oval is in the direction of (px, py)."""
+        return a * b / np.hypot(b * px, a * py) * np.hypot(px, py)
+
+    # On in steps, wider each time (a little less so at the end, as the muscle rounds off), and from the
+    # scan's uneven skin to the plain oval within the first few: its bumps, drawn out along the new
+    # part, would show as streaks.
+    steps = 10
+    for k in range(1, steps + 1):
+        made = bmesh.ops.extrude_edge_only(bm, edges=rim)["geom"]
+        new = [g for g in made if isinstance(g, bmesh.types.BMVert)]
+        rim = [g for g in made if isinstance(g, bmesh.types.BMEdge) and all(v in new for v in g.verts)]
+        f = k / steps
+        g = 1 + (FLARE ** (2 / 3) - 1) * math.sin(f * math.pi / 2)
+        plain = min(1.0, k / 3)
+        for v in new:
+            q = np.array(v.co) - middle
+            q -= (q @ fore) * fore
+            px, py = q @ e1, q @ e2
+            want = (1 - plain) * v[first] + plain * oval(px, py)
+            v.co = Vector(middle + fore * (FOREARM * f) + q / math.hypot(px, py) * want * g)
+    bm.verts.layers.float.remove(first)
+    return joint, fore
+
+
+def load_scan():
+    """The scan's points (in metres) and faces."""
+    file = fetch_hand(os.path.abspath(arg("--cars", os.path.join(HERE, "..", "..", "tests", "out", "tunnel", "cars", "garage"))))
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=file)
+    added = [o for o in bpy.data.objects if o not in before]
+    scan = next(o for o in added if o.type == "MESH")
+    # Only its points and faces are kept: the scan's own normals would be wrong once it is bent.
+    m = np.array(Matrix.Scale(0.001, 4) @ scan.matrix_world)
+    co = np.empty(len(scan.data.vertices) * 3)
+    scan.data.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3) @ m[:3, :3].T + m[:3, 3]
+    faces = [tuple(p.vertices) for p in scan.data.polygons]
+    for o in added:
+        bpy.data.objects.remove(o, do_unlink=True)
+    return co, faces
+
+
+def build_hands(body, col):
+    """The driver's hands on the sides of the rim, turning with the wheel."""
+    co, faces = load_scan()
+    skin = skin_material()
+    for side, (where, elbow) in HANDS.items():
+        if side == "left":
+            build_hand(col, side, co * (-1.0, 1.0, 1.0), [f[::-1] for f in faces], where, elbow, skin)
+        else:
+            build_hand(col, side, co, faces, where, elbow, skin)
+
+
+def build_hand(col, side, co, faces, where, elbow, skin):
+    # The handle sticks out of the fist at both ends, the top end on the index finger's side: its
+    # middle line runs through the middles of the two.
+    def ring(pts):
+        (cx, cy, _), *_ = np.linalg.lstsq(np.c_[2 * pts[:, :2], np.ones(len(pts))], (pts[:, :2] ** 2).sum(1), rcond=None)
+        return np.array([cx, cy, pts[:, 2].mean()])
+    top = ring(co[co[:, 2] > co[:, 2].max() - 0.07])
+    along = np.array([0.0, 0.0, 1.0])
+    for _ in range(3):
+        u = (co - top) @ along
+        dist = np.linalg.norm((co - top) - np.outer(u, along), axis=1)
+        near = dist < 0.035
+        butt = ring(co[near & (co[:, 2] < co[near, 2].min() + 0.025)])
+        along = (top - butt) / np.linalg.norm(top - butt)
+    mid = (top + butt) / 2
+    u = (co - mid) @ along
+    out = (co - mid) - np.outer(u, along)
+    dist = np.linalg.norm(out, axis=1)
+    # Inside the fist the handle shows only between the fingers: the commonest distance out there,
+    # in the middle of the fist (not at the racket's ends).
+    lo, hi = np.percentile(u[(dist > 0.03) & (dist < 0.06)], [20, 80])
+    near = dist[(dist < 0.03) & (u > lo) & (u < hi)]
+    hist, edges = np.histogram(near, bins=np.arange(0.01, 0.03, 0.0005))
+    handle = edges[hist.argmax()] + 0.00025
+    print(f"{side} hand: the handle is {handle * 2000:.0f} mm thick, the rim {WHEEL['tube'] * 2000:.0f}")
+    assert 0.014 < handle < 0.024, "that is not the handle"
+
+    # The handle goes, and the racket's ends where they stick out of the fist (the knuckles' backs,
+    # 4-5 cm out, show how far it goes): its butt, wider, and its top, on which only the thumb lies
+    # further out. Then whatever hangs loose of the hand.
+    knuckles = u[(dist > 0.04) & (dist < 0.05)]
+    first, last = np.percentile(knuckles, [0.5, 99.5])
+    cut = ((dist < handle + 0.0015) | ((u < first + 0.012) & (dist < 0.0225)) | ((u < first - 0.002) & (dist < 0.032))
+           | ((u > last) & (dist < 0.0235)))
+    bm = bmesh.new()
+    vs = [bm.verts.new(p) for p in co]
+    for f in faces:
+        try:
+            bm.faces.new([vs[i] for i in f])
+        except ValueError:                   # (a face twice)
+            pass
+    bm.verts.ensure_lookup_table()
+    bmesh.ops.delete(bm, geom=[vs[i] for i in np.flatnonzero(cut)], context="VERTS")
+    # Skin close round the handle faces it. What faces away from it, there, is the racket's own surface,
+    # left where the scan joined it to the fingers.
+    bm.normal_update()
+    racket = []
+    for f in bm.faces:
+        c = np.array(f.calc_center_median())
+        r = (c - mid) - ((c - mid) @ along) * along
+        if np.linalg.norm(r) < handle + 0.004 and np.array(f.normal) @ r / np.linalg.norm(r) > 0.3:
+            racket.append(f)
+    print(f"{side} hand: {len(racket)} faces of racket off")
+    bmesh.ops.delete(bm, geom=racket, context="FACES")
+    parts = sorted(islands(bm), key=len)
+    bmesh.ops.delete(bm, geom=[f for part in parts[:-1] for f in part], context="FACES")
+    # The cut edges are ragged (it is a scan): slivers off, then the edges evened out.
+    for _ in range(4):
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if sum(e.is_boundary for e in f.edges) >= 2], context="FACES")
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+    edge = [v for v in bm.verts if v.is_boundary]
+    for _ in range(6):
+        bmesh.ops.smooth_vert(bm, verts=edge, factor=0.5, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    co = np.array([v.co[:] for v in bm.verts])
+    u = (co - mid) @ along
+    out = (co - mid) - np.outer(u, along)
+    dist = np.linalg.norm(out, axis=1)
+    # The fingers close in on the rim, which is thinner than the handle; the back of the hand stays.
+    pull = (handle - WHEEL["tube"]) * np.clip(1 - (dist - handle) / 0.02, 0, 1)
+    co -= out / dist[:, None] * pull[:, None]
+    for v, q in zip(bm.verts, co):
+        v.co = q
+    joint, fore = longer_forearm(bm, mid, along)
+    co = np.array([v.co[:] for v in bm.verts])
+    u = (co - mid) @ along
+    dist = np.linalg.norm((co - mid) - np.outer(u, along), axis=1)
+
+    # Into the wheel's frame (x right, y up, z towards the driver; the hub in the middle): the handle's
+    # line along the rim, the index finger upwards, and the hand turned round the rim so that its
+    # forearm heads for the elbow.
+    wheel, rim, depth = WHEEL["ob"], WHEEL["radius"], WHEEL["depth"]
+    th = math.radians(where)
+    up = 1.0 if math.cos(th) < 0 else -1.0       # clockwise is upwards on the left side, downwards on the right
+    radial = np.array([math.cos(th), math.sin(th), 0.0])
+    tangent = up * np.array([math.sin(th), -math.cos(th), 0.0])
+    zz = np.array([0.0, 0.0, 1.0])
+    point = rim * radial + depth * zz
+    grip = (co[dist < 0.045] - mid) @ along
+    centre = mid + along * (np.percentile(grip, 2) + np.percentile(grip, 98)) / 2
+    e1 = np.cross(along, (1.0, 0.0, 0.0))
+    e1 /= np.linalg.norm(e1)
+    mine = np.stack([along, e1, np.cross(along, e1)], axis=1)
+    elbow = np.array(wheel.parent.matrix_local.inverted() @ elbow)
+
+    # The straight handle's line becomes the curved rim: a point s along it goes round the hub by
+    # -up * s / rim. The hand follows that bend, and beyond the wrist the forearm turns as the wrist
+    # does, so that the wrist does not kink.
+    def round_hub(angle):
+        c, s_ = math.cos(angle), math.sin(angle)
+        return np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
+
+    def forearm_frame(rot):
+        at = (rot @ (joint - centre)) @ tangent
+        r = round_hub(-up * at / rim)
+        return lambda q: (q - at * tangent) @ r.T, r
+
+    best = None
+    for phi in np.radians(np.arange(0, 360, 1)):
+        f1 = math.cos(phi) * radial + math.sin(phi) * zz
+        rot = np.stack([tangent, f1, np.cross(tangent, f1)], axis=1) @ mine.T
+        move, r = forearm_frame(rot)
+        j = move(rot @ (joint - centre) + point)
+        aim = elbow - j
+        score = (r @ rot @ fore) @ aim / np.linalg.norm(aim)
+        if best is None or score > best[0]:
+            best = score, rot, phi
+    score, rot, phi = best
+    print(f"{side} hand: turned {math.degrees(phi):.0f} degrees round the rim, the forearm {math.degrees(math.acos(score)):.0f} degrees off the elbow")
+    p = (co - centre) @ rot.T + point
+    a, s, b = (p - point) @ radial, (p - point) @ tangent, (p - point) @ zz
+    ang = th - up * s / rim
+    bent = (rim + a)[:, None] * np.stack([np.cos(ang), np.sin(ang), 0 * ang], axis=1) + (depth + b)[:, None] * zz
+    move, r = forearm_frame(rot)
+    w = np.clip((0.10 - dist) / 0.05, 0, 1)
+    w = w * w * (3 - 2 * w)
+    p = w[:, None] * bent + (1 - w[:, None]) * move(p)
+    # The scan's wrist is bent the way a racket is held; what is left of the way to the elbow, the
+    # wrist bends (from just before it, so the bend is smooth).
+    joint, fore = move((joint - centre) @ rot.T + point), r @ rot @ fore
+    aim = (elbow - joint) / np.linalg.norm(elbow - joint)
+    turn = math.acos(np.clip(fore @ aim, -1, 1))
+    if turn > 1e-3:
+        axis = Vector(np.cross(fore, aim) / math.sin(turn))
+        k = np.clip(((p - joint) @ fore + 0.02) / 0.07, 0, 1)
+        k = k * k * (3 - 2 * k)
+        for i in np.flatnonzero(k > 0):
+            p[i] = joint + np.array(Matrix.Rotation(turn * k[i], 3, axis) @ Vector(p[i] - joint))
+    print(f"{side} hand: the wrist bent {math.degrees(turn):.0f} degrees more")
+    for v, q in zip(bm.verts, p):
+        v.co = q
+    me = bpy.data.meshes.new(f"{side} hand")
+    bm.to_mesh(me)
+    bm.free()
+    for f in me.polygons:
+        f.use_smooth = True
+    me.materials.append(skin)
+    hand = bpy.data.objects.new(f"{side} hand", me)
+    col.objects.link(hand)
+    hand.parent = wheel
+    hand.matrix_parent_inverse = Matrix.Identity(4)
+    return hand
 
 
 def smoothed(ob):
@@ -1376,14 +1728,23 @@ def dial_material(source):
 # ---- working instruments
 
 def shown_speed(t):
-    """What the speedometer says (km/h): our real speed, breathing a little with the traffic."""
+    """What the speedometer says (km/h): our real speed, breathing a little with the traffic, and a
+    push on the throttle as we pull out round a car."""
     w = TAU / LOOP
-    return SPEED * 3.6 + 2.6 * math.sin(2 * w * t + 0.6) + 1.3 * math.sin(7 * w * t + 2.0)
+    push = sum(3.2 * math.exp(-((t - start - 0.35 * long - m * LOOP) / 1.3) ** 2) for start, _, long in OUR_LANE for m in (-1, 0, 1))
+    return SPEED * 3.6 + 2.6 * math.sin(2 * w * t + 0.6) + 1.3 * math.sin(7 * w * t + 2.0) + push
 
 
 def shown_revs(t):
+    """Engine speed (x1000 rpm): in sixth, it goes with the speed."""
     w = TAU / LOOP
     return shown_speed(t) / 36.0 + 0.10 * math.sin(19 * w * t) + 0.03 * math.sin(91 * w * t)
+
+
+def engine_load(t):
+    """How hard the engine works, 0 to 1: holding the speed takes about a third, more to gain, none to lose."""
+    gain = (shown_speed(t + 0.05) - shown_speed(t - 0.05)) / 0.1        # km/h a second
+    return min(1.0, max(0.04, 0.32 + 0.22 * gain))
 
 
 def build_instruments(body, col):
@@ -1464,6 +1825,25 @@ def build_instruments(body, col):
         text(e, str(v), 0.0125, (R - 0.0155) * math.cos(a), (R - 0.0145) * math.sin(a), ink)
     needle(e, 0.024, R - 0.002, 0.0026, lambda t: sweep_angle(shown_speed(t), top))
     text(e, "km/h", 0.0080, 0.0, -0.0145, dim)
+    # The indicator's green arrows, at the bottom of the dial where the needle never goes.
+    green = emissive("dial indicator", (0.12, 1.0, 0.22), 12.0)
+    k = 0.0045
+    for side in (-1, 1):
+        me = bpy.data.meshes.new("indicator")
+        me.from_pydata([(side * x * k, y * k, 0.0) for x, y in ((-1.0, 0.35), (0.1, 0.35), (0.1, 0.9), (1.1, 0.0), (0.1, -0.9), (0.1, -0.35), (-1.0, -0.35))],
+                       [], [(0, 1, 2, 3, 4, 5, 6) if side > 0 else (6, 5, 4, 3, 2, 1, 0)])
+        me.materials.append(green)
+        o = on(e, bpy.data.objects.new("indicator", me), side * 0.0135, -0.0285, 0.0004)
+        o.hide_render = True
+        o.keyframe_insert("hide_render", frame=-5)
+        for a, b, way in blinks():
+            if way != side:
+                continue
+            for n in range(int((b - a) * 2 * BLINK_HZ) + 1):
+                o.hide_render = n % 2 == 1
+                o.keyframe_insert("hide_render", frame=round((a + n / (2 * BLINK_HZ)) * FPS))
+            o.hide_render = True
+            o.keyframe_insert("hide_render", frame=round(b * FPS))
     every_n = 8                                     # the figure changes about four times a second at most
     figure = [round(shown_speed(f / FPS)) for f in range(0, FRAMES, every_n)]
     for v in sorted(set(figure)):
@@ -1613,6 +1993,8 @@ def build_cabin(body):
     ws = load_car(body, col)
     build_instruments(body, col)
     build_phone(body, col)
+    if arg("--hands", kind=bool):             # the driver's hands: only when asked for
+        build_hands(body, col)
 
     # Windscreen: thin glass from the dashboard's far edge up to the roof. It reflects the inside of
     # the car (the dashboard and binnacle as the tunnel lamps sweep over them) with Fresnel weight,
@@ -1778,8 +2160,18 @@ def bake_light(file):
 def use_light(file):
     """Points the materials at the kept light, and works out the tunnel's own glow from it."""
     global LIGHT_FILE, AMBIENT
-    if not os.path.exists(file):
+    # It is worked out again when the lamps have changed since.
+    lamps = {"watts": LAMP_WATTS, "cone": LAMP_CONE, "edge": LAMP_EDGE, "aim": LAMP_AIM, "step": LIGHT_STEP, "first": LIGHT_FIRST}
+    made = os.path.splitext(file)[0] + ".json"
+    try:
+        with open(made) as fh:
+            same = json.load(fh) == lamps
+    except (OSError, ValueError):
+        same = False
+    if not (same and os.path.exists(file)):
         bake_light(file)
+        with open(made, "w") as fh:
+            json.dump(lamps, fh)
     LIGHT_FILE = file
     px = np.load(file)
     h = px.shape[0]
@@ -1807,11 +2199,12 @@ def setup_render(scale, samples):
     sc.render.film_transparent = False
     cy = sc.cycles
     cy.samples = samples
-    # Walls and lamps are clean at once; the cars, the road and the dashboard get the rest. (At this
-    # setting it is as clean as 96 samples everywhere, in less than half the time.)
+    # Walls and lamps are clean at once; the cars, the road and the dashboard get the rest. (At 0.03
+    # it is as clean as 96 samples everywhere, in less than half the time.) --noise: how much noise a
+    # pixel may keep before it gets no more samples.
     cy.use_adaptive_sampling = True
-    cy.adaptive_threshold = 0.03
-    cy.adaptive_min_samples = 12
+    cy.adaptive_threshold = arg("--noise", 0.03, float)
+    cy.adaptive_min_samples = max(12, samples // 4)
     cy.use_denoising = True
     try:
         cy.denoiser = "OPENIMAGEDENOISE"
@@ -1967,6 +2360,20 @@ def export_track(file, cam, body):
         "lamps": {"step": LIGHT_STEP, "offset": LIGHT_FIRST + 0.75},
         "board": {"width": BOARD_W, "height": BOARD_H, "z": BOARD_Z, "border": BOARD_BORDER_W,
                   "borderInset": BOARD_BORDER_INSET, "textInset": TEXT_INSET},
+        # For the car's sounds (seconds into the loop): the engine's revs (x1000 rpm) and load, 10 times a
+        # second; each wheel's knock over a joint, and how hard; when our indicator blinks, and which way;
+        # when we are level with each car, how far across it is (m, + right) and how much slower; when
+        # a jet fan is overhead.
+        "drive": {
+            "rate": 10,
+            "revs": [round(shown_revs(k / 10), 3) for k in range(int(LOOP * 10))],
+            "load": [round(engine_load(k / 10), 3) for k in range(int(LOOP * 10))],
+            "knocks": [[round(t, 3), round(v, 2)] for t, v in knocks()],
+            "blinks": [[round(a, 3), round(b, 3), side] for a, b, side in blinks()],
+            "blinkHz": BLINK_HZ,
+            "passes": [[round(t, 3), round(x, 2), v] for t, x, v in passes()],
+            "fans": sorted(round(((s + 1.8) / SPEED) % LOOP, 3) for s in every(FAN_STEP, 60.0) if 0 <= s < DIST),
+        },
     }
     with open(file, "w") as fh:
         json.dump(data, fh, separators=(",", ":"))

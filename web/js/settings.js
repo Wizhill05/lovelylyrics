@@ -9,11 +9,14 @@ export const DEFAULTS = {
     globalOffsetMs: 0,        // added to every song (per-song fixes are kept by the helper)
     wordLowRes: false,        // Word theme: render at reduced resolution
     showTransport: true,      // song, seek bar and play/pause while the mouse moves
+    tunnelSound: "off",       // Tunnel theme: the car's sounds, off | quiet | on
+    tunnelEngine: true,       // Tunnel theme: the engine among them
 };
 
 const CHOICES = {
     theme: ["brat", "chalk", "word", "sheet", "tunnel"],
     profanityFilter: ["none", "partial", "full"],
+    tunnelSound: ["off", "quiet", "on"],
 };
 
 function clean(key, value) {
