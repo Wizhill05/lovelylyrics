@@ -40,7 +40,8 @@ async function waitFor(page, fn, timeout = 6000, arg) {
 const browser = await puppeteer.launch({
     executablePath: chrome,
     headless: true,
-    args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,800"],
+    // Without a GPU (as on CI) newer Chrome gives no WebGL unless its software renderer is allowed.
+    args: ["--no-sandbox", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,800", "--enable-unsafe-swiftshader"],
 });
 
 try {
