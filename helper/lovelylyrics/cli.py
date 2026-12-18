@@ -27,8 +27,11 @@ DEFAULT_PORT = 47523
 LINUX_SERVICE = "lovelylyrics.service"
 MACOS_LABEL = "io.github.wizhill05.lovelylyrics"
 WINDOWS_TASK = "lovelylyrics"
-INSTALL_SH_URL = "https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.sh"
-INSTALL_PS1_URL = "https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1"
+RAW_URL = "https://raw.githubusercontent.com/Wizhill05/lovelylyrics"
+INSTALL_SH_URL = RAW_URL + "/main/install.sh"
+INSTALL_PS1_URL = RAW_URL + "/main/install.ps1"
+# Branch names as GitHub allows them, nothing that could leave a URL or a shell word.
+BRANCH_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 
 
 def _platform():
@@ -571,31 +574,60 @@ def cmd_logs(follow=False):
     return _print_log_file(follow=follow)
 
 
-def _run_update_installer():
+def valid_branch(name):
+    return bool(BRANCH_RE.match(name or "")) and not name.startswith("-") and ".." not in name
+
+
+def _run_update_installer(branch=None):
     # LYL_REINSTALL=1: the online installer must never stop to ask
     # "open or reinstall?" - an update always means reinstall.
+    # A branch is installed by that branch's own installer, which knows how to.
     env = dict(os.environ)
     env["LYL_REINSTALL"] = "1"
+    env.pop("LYL_BRANCH", None)
+    if branch:
+        env["LYL_BRANCH"] = branch
     if _platform() == "win32":
+        url = f"{RAW_URL}/{branch}/install.ps1" if branch else INSTALL_PS1_URL
         exe = shutil.which("powershell") or "powershell"
         try:
             return subprocess.run([exe, "-NoProfile", "-ExecutionPolicy", "Bypass",
-                                   "-Command", f"irm {INSTALL_PS1_URL} | iex"],
+                                   "-Command", f"irm {url} | iex"],
                                   env=env).returncode
         except OSError:
             return 1
+    url = f"{RAW_URL}/{branch}/install.sh" if branch else INSTALL_SH_URL
+    args = f" -s -- --branch {branch}" if branch else ""
+    # Downloaded first: `curl | bash` alone would count a failed download (or no such
+    # branch) as done, because bash is happy with no script at all.
     try:
-        return subprocess.run(f"curl -fsSL {INSTALL_SH_URL} | bash", shell=True,
-                              env=env).returncode
+        return subprocess.run(f'script="$(curl -fsSL {url})" && printf "%s\\n" "$script" | bash{args}',
+                              shell=True, env=env).returncode
     except OSError:
         return 1
 
 
-def cmd_update():
-    print("Updating lovelylyrics…")
-    rc = _run_update_installer()
+def cmd_update(branch=None):
+    if branch is not None and not valid_branch(branch):
+        print(f"\"{branch}\" is not a branch name. Try for example: lyly update --branch darker-tunnel")
+        return 2
+    if branch:
+        print(f"Installing the {branch} branch of lovelylyrics…")
+    else:
+        print("Updating lovelylyrics…")
+    rc = _run_update_installer(branch)
     if rc:
-        print("The update did not finish. Check your connection and try again: lyly update")
+        if branch:
+            print(f"The {branch} branch did not install. Check the name (capitals count) and your connection,"
+                  f" then try again: lyly update --branch {branch}")
+        else:
+            print("The update did not finish. Check your connection and try again: lyly update")
+        return 1
+    if branch and not paths.app_version().startswith(f"{branch} branch"):
+        # No such branch (its installer could not be downloaded), or one whose installer
+        # does not know branches yet: either way the branch is not what is installed.
+        print(f"The {branch} branch did not install (lovelylyrics {paths.app_version()} is what is installed)."
+              " Check the name (capitals count); to go back to the newest release: lyly update")
         return 1
     return 0
 
@@ -760,7 +792,10 @@ def build_parser():
     sub.add_parser("restart", help="restart the lovelylyrics background service")
     logs = sub.add_parser("logs", help="show the last log lines (the helper's own words)")
     logs.add_argument("-f", "--follow", action="store_true", help="keep showing new lines")
-    sub.add_parser("update", help="update lovelylyrics to the latest version")
+    up = sub.add_parser("update", help="update lovelylyrics to the latest version")
+    up.add_argument("--branch", metavar="NAME",
+                    help="install a branch of the repository instead, to try a change before it is"
+                         " released (lyly update without it goes back to the newest release)")
     un = sub.add_parser("uninstall", help="remove lovelylyrics (keeps your saved lyrics and timings)")
     un.add_argument("--yes", "-y", action="store_true", help="do not ask first")
     un.add_argument("--purge", action="store_true",
@@ -797,7 +832,7 @@ def main(argv=None):
         if cmd == "logs":
             return cmd_logs(follow=a.follow)
         if cmd == "update":
-            return cmd_update()
+            return cmd_update(branch=a.branch)
         if cmd == "uninstall":
             return cmd_uninstall(yes=a.yes, purge=a.purge)
         if cmd == "version":

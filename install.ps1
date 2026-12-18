@@ -1,7 +1,8 @@
 param(
     [switch]$Uninstall,
     [switch]$Purge,
-    [switch]$NoStart
+    [switch]$NoStart,
+    [string]$Branch
 )
 
 # lovelylyrics installer for Windows 10/11 (Windows PowerShell 5.1 and 7).
@@ -10,11 +11,18 @@ param(
 #   irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/main/install.ps1 | iex
 #   .\install.ps1              install / upgrade and start it
 #   .\install.ps1 -Uninstall   remove it (same as: lyly uninstall)
+#   .\install.ps1 -Branch darker-tunnel
+#                             install a branch of the repository instead of a release
+#                             (new looks before they are released; same as: lyly update --branch NAME)
+#
+# A branch from the web, with that branch's own installer:
+#   $env:LYL_BRANCH = "darker-tunnel"; irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/darker-tunnel/install.ps1 | iex
 #
 # Environment knobs:
 #   LYL_DOWNLOAD=<url>   download the release archive from this exact URL
 #   LYL_SOURCE=<dir>     install from a local checkout/archive folder instead
 #   LYL_VERSION=<tag>    download that GitHub release instead of the newest
+#   LYL_BRANCH=<name>    download that branch instead of a release (as -Branch)
 #   LYL_NO_SERVICE=1     install files and the lyly command, skip the service
 #   LYL_REINSTALL=0      already installed: just open it, don't reinstall
 #   LYL_REINSTALL=1      already installed: reinstall without asking
@@ -59,6 +67,14 @@ function Lyl-ResolveSourceRoot {
     $innerHelper = Join-Path $inner "helper"
     if (Test-Path -LiteralPath $innerHelper -PathType Container) {
         return $inner
+    }
+    # A branch archive from GitHub: one folder named after the repository and the branch.
+    $subDirs = @(Get-ChildItem -LiteralPath $Dir -Directory -ErrorAction SilentlyContinue)
+    if ($subDirs.Count -eq 1) {
+        $only = $subDirs[0].FullName
+        if (Test-Path -LiteralPath (Join-Path $only "helper") -PathType Container) {
+            return $only
+        }
     }
     return $null
 }
@@ -468,9 +484,20 @@ function Invoke-LylInstallerMain {
     param(
         [switch]$Uninstall,
         [switch]$Purge,
-        [switch]$NoStart
+        [switch]$NoStart,
+        [string]$Branch
     )
     $ErrorActionPreference = 'Stop'
+    if ([string]::IsNullOrEmpty($Branch)) {
+        $Branch = $env:LYL_BRANCH
+    }
+    # Branch names as GitHub allows them, nothing that could leave the archive URL.
+    if (-not [string]::IsNullOrEmpty($Branch)) {
+        if (($Branch -notmatch '^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$') -or $Branch.StartsWith('-') -or $Branch.Contains('..')) {
+            Write-Host "Sorry - `"$Branch`" is not a branch name I can download. Please check the name and try again."
+            return $false
+        }
+    }
     $ProgressPreference = 'SilentlyContinue'
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -635,6 +662,10 @@ function Invoke-LylInstallerMain {
         elseif ($env:LYL_REINSTALL -eq '1') {
             $openAfterInstall = $true
         }
+        elseif (-not [string]::IsNullOrEmpty($Branch)) {
+            # Asking for a branch already means: install it.
+            $openAfterInstall = $true
+        }
         elseif (-not [string]::IsNullOrEmpty($env:CI)) {
         }
         elseif (-not [string]::IsNullOrEmpty($env:LYL_SOURCE)) {
@@ -720,6 +751,31 @@ function Invoke-LylInstallerMain {
                 Write-Host "Sorry - that download did not contain lovelylyrics. Please check the URL and try again."
                 return $false
             }
+        }
+        elseif (-not [string]::IsNullOrEmpty($Branch)) {
+            Write-Host "Downloading the $Branch branch of lovelylyrics (about 60 MB, this can take a minute)..."
+            $archivePath = Join-Path $tempRoot "lovelylyrics.zip"
+            $okDownload = Lyl-DownloadFile -Url "$($script:LylRepoUrl)/archive/refs/heads/$Branch.zip" -OutFile $archivePath -FailMessage "I could not download the $Branch branch. Check the branch name and your internet connection, then try again."
+            if (-not $okDownload) {
+                return $false
+            }
+            $extractDir = Join-Path $tempRoot "extract"
+            try {
+                New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+                Expand-Archive -Path $archivePath -DestinationPath $extractDir -Force
+            }
+            catch {
+                Lyl-WriteDetail $_.Exception.Message
+                Write-Host "Sorry - the $Branch branch download looked broken. Please try again."
+                return $false
+            }
+            $sourceRoot = Lyl-ResolveSourceRoot $extractDir
+            if ($null -eq $sourceRoot) {
+                Write-Host "Sorry - the $Branch branch did not contain lovelylyrics. Please check the branch name and try again."
+                return $false
+            }
+            # The version says which branch.
+            Set-Content -LiteralPath (Join-Path $sourceRoot "VERSION") -Value "$Branch branch" -Encoding Ascii
         }
         elseif ($null -ne $localRoot2) {
             $sourceRoot = $localRoot2
@@ -1036,7 +1092,7 @@ endlocal & exit /b %ERRORLEVEL%
     }
 }
 
-$installOk = Invoke-LylInstallerMain -Uninstall:$Uninstall -Purge:$Purge -NoStart:$NoStart
+$installOk = Invoke-LylInstallerMain -Uninstall:$Uninstall -Purge:$Purge -NoStart:$NoStart -Branch $Branch
 if ((-not $installOk) -and (-not [string]::IsNullOrEmpty($script:LylScriptRoot))) {
     exit 1
 }
