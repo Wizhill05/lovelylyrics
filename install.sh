@@ -7,11 +7,18 @@
 #   ./install.sh              install / upgrade and start it
 #   ./install.sh --no-start   install the files only (start it later with: lyly start)
 #   ./install.sh --uninstall  remove it (same as: lyly uninstall)
+#   ./install.sh --branch darker-tunnel
+#                             install a branch of the repository instead of a release
+#                             (new looks before they are released; same as: lyly update --branch NAME)
+#
+# A branch from the web, with that branch's own installer:
+#   curl -fsSL https://raw.githubusercontent.com/Wizhill05/lovelylyrics/darker-tunnel/install.sh | bash -s -- --branch darker-tunnel
 #
 # Environment knobs:
 #   LYL_DOWNLOAD=<url>   download the release archive from this exact URL
 #   LYL_SOURCE=<dir>     install from a local checkout/archive folder instead
 #   LYL_VERSION=<tag>    download that GitHub release instead of the newest
+#   LYL_BRANCH=<name>    download that branch instead of a release (as --branch)
 #   LYL_NO_SERVICE=1     install files and the lyly command, skip the service
 #   LYL_REINSTALL=0      already installed: just open it, don't reinstall
 #   LYL_REINSTALL=1      already installed: reinstall without asking
@@ -23,9 +30,10 @@ SERVICE_LABEL="io.github.wizhill05.lovelylyrics"
 
 NO_START=0
 UNINSTALL=0
+BRANCH="${LYL_BRANCH:-}"
 
 usage() {
-    echo "Usage: install.sh [--no-start | --uninstall [uninstall options]]"
+    echo "Usage: install.sh [--no-start] [--branch NAME] | --uninstall [uninstall options]"
 }
 
 while [ $# -gt 0 ]; do
@@ -37,6 +45,14 @@ while [ $# -gt 0 ]; do
             ;;
         --no-start)
             NO_START=1
+            ;;
+        --branch)
+            [ $# -ge 2 ] || { echo "Sorry - --branch needs a branch name, like: --branch darker-tunnel" >&2; exit 2; }
+            BRANCH="$2"
+            shift
+            ;;
+        --branch=*)
+            BRANCH="${1#--branch=}"
             ;;
         -h|--help)
             usage
@@ -55,6 +71,14 @@ die() {
     echo "Sorry - $*" >&2
     exit 1
 }
+
+# Branch names as GitHub allows them, nothing that could leave the archive URL.
+if [ -n "$BRANCH" ]; then
+    case "$BRANCH" in
+        -*|*..*|*//*|/*|*/|*[!A-Za-z0-9._/-]*)
+            die "\"$BRANCH\" is not a branch name I can download. Please check the name and try again." ;;
+    esac
+fi
 
 case "${LYL_NO_SERVICE:-}" in
     1|yes|true) NO_START=1 ;;
@@ -167,6 +191,11 @@ check_already_installed() {
             return 0
             ;;
     esac
+    # Asking for a branch already means: install it.
+    if [ -n "$BRANCH" ]; then
+        OPEN_AFTER_INSTALL=1
+        return 0
+    fi
     # Never ask in CI, for local-source installs, or without a terminal.
     if [ -n "${CI:-}" ] || [ -n "${LYL_SOURCE:-}" ]; then
         return 0
@@ -661,7 +690,10 @@ resolve_source_root() {
     elif [ -d "$1/lovelylyrics/helper" ]; then
         printf '%s' "$1/lovelylyrics"
     else
-        return 1
+        # A branch archive from GitHub: one folder named after the repository and the branch.
+        set -- "$1"/*/helper
+        [ $# -eq 1 ] && [ -d "$1" ] || return 1
+        printf '%s' "${1%/helper}"
     fi
 }
 
@@ -717,6 +749,7 @@ fi
 
 SRC_DIR=""
 SOURCE_RAW=""
+BRANCH_VERSION=""
 if [ -n "${LYL_SOURCE:-}" ]; then
     [ -d "$LYL_SOURCE" ] \
         || die "LYL_SOURCE points at $LYL_SOURCE, which is not a folder. Please fix it and try again."
@@ -730,6 +763,21 @@ elif [ -n "${LYL_DOWNLOAD:-}" ]; then
     tar -xzf "$TMP/dl/lovelylyrics.tar.gz" -C "$TMP/dl/extract" \
         || die "that download didn't look like a lovelylyrics archive. Please check the URL and try again."
     SOURCE_RAW="$TMP/dl/extract"
+elif [ -n "$BRANCH" ]; then
+    echo "Downloading the $BRANCH branch of lovelylyrics (about 60 MB)..."
+    mkdir -p "$TMP/dl"
+    download_file "$REPO_URL/archive/refs/heads/$BRANCH.tar.gz" "$TMP/dl/lovelylyrics.tar.gz" progress \
+        || die "I couldn't download the $BRANCH branch. Check the branch name and your internet connection, then try again."
+    mkdir -p "$TMP/dl/extract"
+    tar -xzf "$TMP/dl/lovelylyrics.tar.gz" -C "$TMP/dl/extract" \
+        || die "the $BRANCH branch download looked broken. Please try again."
+    SOURCE_RAW="$TMP/dl/extract"
+    # The version says which branch, and which commit of it when git can tell.
+    _commit=""
+    if command -v git >/dev/null 2>&1; then
+        _commit=$(gzip -dc "$TMP/dl/lovelylyrics.tar.gz" | git get-tar-commit-id 2>/dev/null | cut -c1-7 || true)
+    fi
+    BRANCH_VERSION="$BRANCH branch${_commit:+ ($_commit)}"
 elif [ -n "$SCRIPT_DIR" ] && [ -d "$SCRIPT_DIR/helper" ] && [ -f "$SCRIPT_DIR/web/index.html" ]; then
     SOURCE_RAW="$SCRIPT_DIR"
 else
@@ -750,6 +798,9 @@ fi
 
 SRC_DIR=$(resolve_source_root "$SOURCE_RAW") \
     || die "the files I found don't look like a lovelylyrics install (no helper folder). Please try again."
+if [ -n "${BRANCH_VERSION:-}" ]; then
+    printf '%s\n' "$BRANCH_VERSION" > "$SRC_DIR/VERSION"
+fi
 [ -d "$SRC_DIR/helper" ] && [ -f "$SRC_DIR/web/index.html" ] \
     || die "the lovelylyrics files look incomplete. Please run the install command again."
 

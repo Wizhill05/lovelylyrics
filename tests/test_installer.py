@@ -59,7 +59,7 @@ class LocalInstallTests(unittest.TestCase):
         env["HOME"] = str(home)
         for key in list(env):
             if key.startswith("XDG_") or key in (
-                    "LYL_DOWNLOAD", "LYL_SOURCE", "LYL_VERSION",
+                    "LYL_DOWNLOAD", "LYL_SOURCE", "LYL_VERSION", "LYL_BRANCH",
                     "LYL_APP_DIR", "LYL_DATA_DIR", "LYL_CACHE_DIR",
                     "LYL_CONFIG_DIR", "LYL_REINSTALL", "CI"):
                 del env[key]
@@ -188,6 +188,44 @@ class LocalInstallTests(unittest.TestCase):
             # start, then open - in that order.
             calls = log.read_text(encoding="utf-8").splitlines()
             self.assertEqual(calls, ["status", "start", "open"])
+
+    def test_branch_archive_layout_installs(self):
+        # GitHub's branch archives hold one folder named after the repository and
+        # the branch (lovelylyrics-darker-tunnel/): the installer finds the app in it.
+        if not (shutil.which("bash") and shutil.which("tar") and shutil.which("curl")):
+            self.skipTest("bash/tar/curl not available")
+        with tempfile.TemporaryDirectory(prefix="lyly-install-test-") as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            archive = Path(tmp) / "branch.tar.gz"
+            top = "lovelylyrics-darker-tunnel"
+            with tarfile.open(archive, "w:gz") as tar:
+                for part in ("helper", "bridge", "packaging"):
+                    tar.add(ROOT / part, arcname=f"{top}/{part}")
+                tar.add(ROOT / "web" / "index.html", arcname=f"{top}/web/index.html")
+            env = self._install_env(home)
+            env["LYL_DOWNLOAD"] = archive.as_uri()
+            result = run(["bash", str(ROOT / "install.sh")], env=env)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            app = home / ".local" / "lib" / "lovelylyrics"
+            self.assertTrue((app / "helper" / "lovelylyrics" / "server.py").is_file())
+            self.assertTrue((app / "web" / "index.html").is_file())
+
+    def test_bad_branch_names_are_refused(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash not available")
+        with tempfile.TemporaryDirectory(prefix="lyly-install-test-") as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            env = self._install_env(home)
+            for bad in ("../main", "a b", "x;rm", "-x", "dark//tunnel", "a/"):
+                result = run(["bash", str(ROOT / "install.sh"), "--branch", bad], env=env)
+                self.assertEqual(result.returncode, 1, (bad, result.stdout))
+                self.assertIn("not a branch name", result.stdout)
+            result = run(["bash", str(ROOT / "install.sh"), "--branch"], env=env)
+            self.assertEqual(result.returncode, 2, result.stdout)
+            # Nothing was installed.
+            self.assertFalse((home / ".local" / "lib" / "lovelylyrics").exists())
 
 
 class ArchiveTests(unittest.TestCase):

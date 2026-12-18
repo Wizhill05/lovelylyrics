@@ -240,6 +240,63 @@ class UpdateTests(unittest.TestCase):
         env = seen["kw"].get("env") or {}
         self.assertEqual(env.get("LYL_REINSTALL"), "1")
 
+    def test_branch_runs_that_branchs_installer(self):
+        seen = {}
+
+        def fake_run(args, **kw):
+            seen["args"] = args
+            seen["kw"] = kw
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(cli.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(cli._run_update_installer("darker-tunnel"), 0)
+        self.assertIn(cli.RAW_URL + "/darker-tunnel/install.sh", seen["args"])
+        self.assertIn("bash -s -- --branch darker-tunnel", seen["args"])
+        env = seen["kw"].get("env") or {}
+        self.assertEqual(env.get("LYL_BRANCH"), "darker-tunnel")
+        self.assertEqual(env.get("LYL_REINSTALL"), "1")
+
+        with mock.patch.object(sys, "platform", "win32"), \
+                mock.patch.object(cli.shutil, "which", return_value="powershell"), \
+                mock.patch.object(cli.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(cli._run_update_installer("darker-tunnel"), 0)
+        self.assertIn(cli.RAW_URL + "/darker-tunnel/install.ps1", " ".join(seen["args"]))
+        self.assertEqual(seen["kw"]["env"].get("LYL_BRANCH"), "darker-tunnel")
+
+    def test_plain_update_forgets_a_branch(self):
+        seen = {}
+
+        def fake_run(args, **kw):
+            seen["kw"] = kw
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.object(cli.subprocess, "run", side_effect=fake_run), \
+                mock.patch.dict(os.environ, {"LYL_BRANCH": "darker-tunnel"}):
+            self.assertEqual(cli._run_update_installer(), 0)
+        self.assertNotIn("LYL_BRANCH", seen["kw"].get("env") or {})
+
+    def test_update_branch_checks_what_was_installed(self):
+        with mock.patch.object(cli, "_run_update_installer", return_value=0) as run_it, \
+                mock.patch.object(cli.paths, "app_version", return_value="darker-tunnel branch (1a2b3c4)"):
+            rc, out, _ = run_cli(["update", "--branch", "darker-tunnel"])
+        self.assertEqual(rc, 0, out)
+        run_it.assert_called_once_with("darker-tunnel")
+        self.assertIn("darker-tunnel branch", out)
+        # No such branch: the installer could not be fetched, the old version is still there.
+        with mock.patch.object(cli, "_run_update_installer", return_value=0), \
+                mock.patch.object(cli.paths, "app_version", return_value="0.2.0"):
+            rc, out, _ = run_cli(["update", "--branch", "no-such-branch"])
+        self.assertEqual(rc, 1)
+        self.assertIn("did not install", out)
+
+    def test_update_refuses_bad_branch_names(self):
+        for bad in ("../main", "a b", "x;rm -rf ~", "-x", "a..b"):
+            with mock.patch.object(cli, "_run_update_installer") as run_it:
+                rc, out, _ = run_cli(["update", "--branch=" + bad])
+            self.assertEqual(rc, 2, bad)
+            run_it.assert_not_called()
+
 
 class ServiceControlTests(unittest.TestCase):
     """The per-OS commands, with _run_cmd faked (no real service manager touched)."""

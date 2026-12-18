@@ -41,6 +41,13 @@ To get the newest version later:
 lyly update
 ```
 
+To try a change before it is released, install its branch (and `lyly update` goes back to the
+newest release):
+
+```sh
+lyly update --branch darker-tunnel
+```
+
 <details>
 <summary>What the installer does, and what Linux may ask for</summary>
 
@@ -62,6 +69,11 @@ lyly update
   | Fedora | `sudo dnf install gcc pkgconf systemd-devel` |
   | Arch | `sudo pacman -S --needed gcc pkgconf systemd-libs` |
   | openSUSE | `sudo zypper install gcc pkgconf systemd-devel` |
+
+- A branch has no ready-made music-player program, so on Linux it is always built (the pieces above).
+  A `lyly` from before branches can't do `--branch` yet; the branch's own installer can:
+  `curl -fsSL https://raw.githubusercontent.com/Wizhill05/lovelylyrics/darker-tunnel/install.sh | bash -s -- --branch darker-tunnel`
+  (Windows: `$env:LYL_BRANCH = "darker-tunnel"; irm https://raw.githubusercontent.com/Wizhill05/lovelylyrics/darker-tunnel/install.ps1 | iex`).
 
 </details>
 
@@ -130,6 +142,7 @@ Move the mouse to show the controls. They fade out when it rests.
 | --- | --- |
 | `lyly` | Open the lyrics page, and start the helper first if needed |
 | `lyly update` | Download and install the newest version |
+| `lyly update --branch NAME` | Install a branch instead, to try a change before it is released |
 | `lyly status` | Is it running? Which version and port? |
 | `lyly start`, `stop`, `restart` | Control the background helper |
 | `lyly logs` | Show the last log lines (`-f` to follow) |
